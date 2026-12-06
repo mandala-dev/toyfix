@@ -54,18 +54,11 @@ struct InteractiveRagdoll::State {
             std::unique_ptr<btRigidBody> body;
         };
 
-        btDefaultCollisionConfiguration configuration;
-        btCollisionDispatcher dispatcher{&configuration};
-        btDbvtBroadphase broadphase;
-        btSequentialImpulseConstraintSolver solver;
-        btDiscreteDynamicsWorld world{&dispatcher, &broadphase, &solver, &configuration};
+        btDiscreteDynamicsWorld& world;
         std::vector<Actor> actors;
         std::vector<std::unique_ptr<btConeTwistConstraint>> joints;
 
-        Simulation() {
-            world.setGravity({0, -9.8f, 0});
-            world.getSolverInfo().m_numIterations = 24;
-        }
+        explicit Simulation(btDiscreteDynamicsWorld& world) : world(world) {}
 
         ~Simulation() {
             for (const auto& joint : joints)
@@ -90,13 +83,6 @@ struct InteractiveRagdoll::State {
         }
     };
 
-    struct Floor {
-        size_t node;
-        bool breakawaySurface;
-        std::array<float, 3> size;
-        float friction;
-    };
-
     struct Breakaway {
         std::string surface;
         float impulse;
@@ -106,15 +92,14 @@ struct InteractiveRagdoll::State {
     std::optional<std::array<float, 2>> breakawayVelocity;
     btVector3 launch{0, 0, 0};
     std::optional<std::pair<size_t, btVector3>> torque;
-    const btRigidBody* impactFloor = nullptr;
+    int impactNode = -1;
     size_t detached = 0;
 
-    using Clock = std::chrono::steady_clock;
+    btDiscreteDynamicsWorld* world = nullptr;
     const Scene& scene;
     SkinPoseOverride display;
     std::vector<Part> parts;
     std::vector<size_t> owners;
-    std::vector<Floor> floors;
     std::unique_ptr<Simulation> simulation;
     std::vector<btRigidBody*> bodies;
     std::vector<Matrix> followerOffsets;
@@ -123,17 +108,17 @@ struct InteractiveRagdoll::State {
     bool record = false;
     int ticks = 0;
     int firstFrame = 0;
-    Clock::time_point last;
-    double accumulated = 0;
 
     State(const Scene& scene, size_t node) : scene(scene), display{node, {}} {}
 
     bool hardLanding() {
-        if (!impactFloor || detached) return false;
-        auto& dispatcher = simulation->dispatcher;
+        if (impactNode < 0 || detached) return false;
+        auto& dispatcher = *world->getDispatcher();
         for (int i = 0; i < dispatcher.getNumManifolds(); ++i) {
             const auto* contact = dispatcher.getManifoldByIndexInternal(i);
-            if (contact->getBody0() != impactFloor && contact->getBody1() != impactFloor) continue;
+            const int a = contact->getBody0()->getUserIndex(), b = contact->getBody1()->getUserIndex();
+            const int rig = static_cast<int>(display.node);
+            if (!((a == impactNode && b == rig) || (b == impactNode && a == rig))) continue;
             for (int j = 0; j < contact->getNumContacts(); ++j)
                 if (contact->getContactPoint(j).getAppliedImpulse() >= breakaway->impulse) return true;
         }
@@ -168,7 +153,7 @@ struct InteractiveRagdoll::State {
         }
         for (size_t bone = 0; bone < owners.size(); ++bone)
             display.palette[bone] = compose(driverPose[owners[bone]], followerOffsets[bone]);
-        if (record) captures.push_back(display.palette);
+        if (record && ticks < durationTicks) captures.push_back(display.palette);
     }
 };
 
@@ -176,8 +161,9 @@ InteractiveRagdoll::InteractiveRagdoll(std::unique_ptr<State> state) : state(std
 InteractiveRagdoll::~InteractiveRagdoll() = default;
 
 std::unique_ptr<InteractiveRagdoll> InteractiveRagdoll::load(
-    const Scene& scene, const fs::path& path, const std::map<std::string, PhysicsCollider>& colliders, bool record) {
+    const Scene& scene, const fs::path& path, const std::map<std::string, PhysicsCollider>& colliders, btDiscreteDynamicsWorld* world, bool record) {
     if (!fs::exists(path)) return {};
+    if (!world) throw std::runtime_error("Ragdoll scenes require Bullet3 colliders");
     std::ifstream input(path);
     input.imbue(std::locale::classic());
     auto fail = [&] { throw std::runtime_error("Invalid ragdoll binding: " + path.filename().u8string()); };
@@ -192,6 +178,7 @@ std::unique_ptr<InteractiveRagdoll> InteractiveRagdoll::load(
     if (target == scene.objects.end()) fail();
     auto state = std::make_unique<State>(scene, static_cast<size_t>(target - scene.objects.begin()));
     state->record = record;
+    state->world = world;
     std::vector<bool> used(bones);
     for (size_t i = 0; i < parts; ++i) {
         State::Part part;
@@ -251,22 +238,14 @@ std::unique_ptr<InteractiveRagdoll> InteractiveRagdoll::load(
     if (!input.eof() || input.bad() || (state->breakawayVelocity && !state->breakaway)) fail();
     for (size_t i = 0; i < parts; ++i)
         if (state->owners[state->parts[i].bone] != i) fail();
-    for (const auto& entry : colliders) {
-        const auto& node = entry.first;
-        const auto& collider = entry.second;
-        if (collider.body != "static" || collider.shape != PhysicsCollider::Shape::box ||
-            collider.sensor || collider.extraBox)
-            throw std::runtime_error("The ragdoll scene requires single static box colliders");
-        const auto found = std::find_if(scene.objects.begin(), scene.objects.end(),
-            [&](const Object& object) { return object.matchesSidecarName(node); });
-        if (found == scene.objects.end()) fail();
-        const bool breakawaySurface = state->breakaway && state->breakaway->surface == node;
-        state->floors.push_back({static_cast<size_t>(found - scene.objects.begin()), breakawaySurface,
-                                 collider.size, collider.friction.value_or(.65f)});
+    if (state->breakaway) {
+        const auto& surface = state->breakaway->surface;
+        const auto collider = colliders.find(surface);
+        const auto object = std::find_if(scene.objects.begin(), scene.objects.end(),
+            [&](const Object& node) { return node.matchesSidecarName(surface); });
+        if (collider == colliders.end() || collider->second.sensor || object == scene.objects.end()) fail();
+        state->impactNode = static_cast<int>(object - scene.objects.begin());
     }
-    if (state->floors.empty()) throw std::runtime_error("The ragdoll scene needs a static floor collider");
-    if (state->breakaway && std::none_of(state->floors.begin(), state->floors.end(),
-            [](const State::Floor& floor) { return floor.breakawaySurface; })) fail();
     return std::unique_ptr<InteractiveRagdoll>(new InteractiveRagdoll(std::move(state)));
 }
 
@@ -280,14 +259,7 @@ bool InteractiveRagdoll::trigger(size_t node, int frame, bool playing) {
     const auto world = s.scene.worldPoses(frame);
     const auto lastWorld = s.scene.worldPoses(prior);
     const auto toWorld = world[node];
-    auto simulation = std::make_unique<State::Simulation>();
-    const btRigidBody* impactFloor = nullptr;
-    for (const auto& floor : s.floors) {
-        const auto& size = floor.size;
-        const auto& body = simulation->add(std::make_unique<btBoxShape>(btVector3(size[0], size[1], size[2]) * .5f),
-                        rigidTransform(world[floor.node]), 0, floor.friction);
-        if (floor.breakawaySurface) impactFloor = &body;
-    }
+    auto simulation = std::make_unique<State::Simulation>(*s.world);
     std::vector<btRigidBody*> bodies;
     for (const auto& part : s.parts) {
         const auto transform = rigidTransform(compose(compose(toWorld, pose[part.bone]), part.rest));
@@ -295,6 +267,7 @@ bool InteractiveRagdoll::trigger(size_t node, int frame, bool playing) {
         const float mass = std::max(.2f, 1400.f * part.radius * part.radius * (part.height + part.radius));
         auto& body = simulation->add(std::make_unique<btCapsuleShape>(part.radius, part.height),
                                      transform, mass, .7f);
+        body.setUserIndex(static_cast<int>(node));
         body.setCcdMotionThreshold(part.radius * .5f);
         body.setCcdSweptSphereRadius(part.radius * .75f);
         btVector3 linear, angular;
@@ -326,29 +299,16 @@ bool InteractiveRagdoll::trigger(size_t node, int frame, bool playing) {
     s.display.palette = pose;
     if (s.record) s.captures.push_back(pose);
     s.simulation = std::move(simulation);
-    s.impactFloor = impactFloor;
-    s.last = State::Clock::now();
     return true;
 }
 
-void InteractiveRagdoll::resumeClock() { state->last = State::Clock::now(); }
-
-bool InteractiveRagdoll::tick() {
+bool InteractiveRagdoll::afterPhysicsStep() {
     auto& s = *state;
-    if (!active()) return false;
-    const auto now = State::Clock::now();
-    s.accumulated += std::min(.10, std::chrono::duration<double>(now - s.last).count());
-    s.last = now;
-    bool changed = false;
-    while (s.accumulated >= timestep && active()) {
-        s.simulation->world.stepSimulation(timestep, 0);
-        if (s.hardLanding()) s.detachJoints();
-        s.sample();
-        ++s.ticks;
-        s.accumulated -= timestep;
-        changed = true;
-    }
-    return changed;
+    if (!s.simulation) return false;
+    if (s.hardLanding()) s.detachJoints();
+    s.sample();
+    if (s.ticks < durationTicks) ++s.ticks;
+    return true;
 }
 
 const std::string& InteractiveRagdoll::nodeName() const { return state->scene.objects[state->display.node].name; }

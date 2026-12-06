@@ -100,3 +100,7 @@ public:
     std::optional<double> animationFrame() const { return physics ? physics->animationFrame() : std::nullopt; }
     bool tick(const Scene& scene, int frame, bool playing, bool singleStep = false);
 };
+
+// Sample a clicked ragdoll and the moving scene colliders into timeline clips.
+int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& path,
+                     std::optional<PhysicsEngine> engine, const std::string& name, int triggerFrame);

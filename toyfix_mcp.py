@@ -102,6 +102,9 @@ TOOLS = {
              {"material": TEXT, "property": TEXT, "values": MATERIAL_VALUE, "frame": FRAME}),
         tool("remove_material_key", "Remove a keyed property in the open material clip at a zero-based local frame. Pass null for all properties at that frame.",
              {"material": TEXT, "property": OPTIONAL_TEXT, "frame": FRAME}),
+        tool("bake_ragdoll_take", "Simulate the open ragdoll scene at its configured physics speed. Place synchronized skin and moving collider tracks over the timeline. Returns the absolute breakaway frame. Save explicitly.", {"name": TEXT, "trigger_frame": FRAME}),
+        tool("key_clip_pose", "Insert or replace a linear key in a named pose clip at a zero-based local frame. Translation and XYZ Euler degrees are relative to the authored node pose.", {"clip": TEXT, "frame": FRAME, **{k: {"type":"array","items":NUMBER,"minItems":3,"maxItems":3} for k in ("translate","rotate","scale")}}),
+        tool("inspect_camera", "View the scene through a named camera. Pass null to return to viewport navigation.", {"name": OPTIONAL_TEXT}),
         tool("add_camera", "Create a scene camera from the current viewport view and select it.",
              {"name": TEXT}),
         tool("set_camera_cut", "Switch render cameras at an absolute frame. Use the camera node name from get_state, or null to remove the cut.",
@@ -372,6 +375,13 @@ class ToyFix:
         if name == "remove_material_key":
             return self.request(name, f'{quoted_token(args["material"])} {args["frame"]} '
                                       f'{quoted_token(args["property"] or "")}')
+        if name == "bake_ragdoll_take":
+            return self.request(name, f'{quoted_token(args["name"])} {args["trigger_frame"]}')
+        if name == "inspect_camera":
+            return self.request(name, args["name"] or "")
+        if name == "key_clip_pose":
+            values = [str(v) for key in ("translate", "rotate", "scale") for v in args[key]]
+            return self.request(name, " ".join([quoted_token(args["clip"]), str(args["frame"]), *values]))
         if name == "set_camera_cut":
             return self.request(name, f'{args["frame"]} {quoted_token(args["camera"] or "")}')
         if name == "add_light":

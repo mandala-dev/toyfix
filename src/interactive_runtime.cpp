@@ -72,7 +72,7 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, int
     if (!spec.physics.empty()) {
         if (spec.physics.size() > 128) throw std::runtime_error("At most 128 interactive colliders are supported");
         activeEngine = engineOverride.value_or(spec.physicsEngine);
-        physics = std::make_unique<InteractivePhysics>(*activeEngine, looks.size());
+        physics = std::make_unique<InteractivePhysics>(*activeEngine, looks.size(), spec.physicsSpeed);
         std::set<size_t> bound;
         for (const auto& [name, collider] : spec.physics) {
             const auto node = findNode(name, collider.body != "static");
@@ -238,7 +238,7 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, int
         }
         fixedClipClock = true;
         script->event({"start"},*this,frame);
-    } else ragdoll = InteractiveRagdoll::load(renderer.scene, scenePath, spec.physics, recordRig);
+    } else ragdoll = InteractiveRagdoll::load(renderer.scene, scenePath, spec.physics, physics ? physics->bulletWorld() : nullptr, recordRig);
     if (ragdoll && activeEngine != PhysicsEngine::bullet3)
         throw std::runtime_error("Ragdoll scenes require Bullet3");
 }
@@ -336,7 +336,6 @@ void InteractiveRun::release(int frame) {
 void InteractiveRun::resumeClock(std::chrono::steady_clock::duration paused) {
     scriptClock.resume();
     if (physics) physics->resumeClock();
-    if (ragdoll) ragdoll->resumeClock();
     if (!fixedClipClock) for (auto& [node, clip] : playback) clip.started += paused;
 }
 
@@ -420,9 +419,14 @@ bool InteractiveRun::tick(const Scene& scene, int frame, bool playing, bool sing
         return updateLookAt(scene, physics && physics->animationFrame() ?
                             static_cast<int>(*physics->animationFrame()) : frame);
     };
+    if (skinOverride() && (ragdollActive() || physics->awake() || afterStep)) {
+        afterStep = [this, events = std::move(afterStep)](float dt) {
+            const bool changed = events && events(dt);
+            return ragdoll->afterPhysicsStep() || changed;
+        };
+    }
     const bool bodiesChanged = physics ? physics->tick(scene, playing, localOffsets, singleStep, afterStep, constrain)
                                        : constrain && constrain();
-    const bool ragdollChanged = !singleStep && ragdoll && ragdoll->tick();
     bool materialsChanged = false;
     for (const auto& [name, driver] : materialDrivers) {
         const double angle = physics->hingeAngleDegrees(driver.hinge);
@@ -432,5 +436,73 @@ bool InteractiveRun::tick(const Scene& scene, int frame, bool playing, bool sing
         materialsChanged |= sampledFrame != frame;
         sampledFrame = frame;
     }
-    return scriptChanged || clipsChanged || bodiesChanged || ragdollChanged || materialsChanged;
+    return scriptChanged || clipsChanged || bodiesChanged || materialsChanged;
+}
+
+int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& path,
+                     std::optional<PhysicsEngine> engine, const std::string& name, int triggerFrame) {
+    const auto& scene = renderer.scene;
+    const auto spec = InteractiveSpec::load(fs::path(path) += ".inter");
+    InteractiveRun simulation(renderer, path, 0, engine, false);
+    if (!simulation.hasRagdoll()) throw std::runtime_error("The scene needs a ragdoll binding");
+    const auto rig = std::find_if(movie.objects.begin(), movie.objects.end(), [&](const Object& o) {
+        return o.matchesSidecarName(simulation.ragdollNodeName());
+    });
+    const auto node = static_cast<size_t>(rig - movie.objects.begin());
+    const int frames = scene.end - scene.start + 1;
+    auto skin = std::make_shared<Skin>(*rig->skin);
+    size_t matrices = size_t(frames) * skin->bones;
+    for (const auto& clip : skin->clips) {
+        if (clip.name == name) throw std::runtime_error("Skin clip already exists");
+        matrices += clip.transforms.size();
+    }
+    if (skin->clips.size() >= 128 || matrices > 1000000)
+        throw std::runtime_error("Baked clip exceeds skin limits");
+    SkinClip fall{name, scene.fps, frames, {}};
+    fall.transforms.reserve(size_t(frames) * skin->bones);
+    auto take = std::make_shared<RecordedClip>();
+    std::vector<std::pair<size_t,std::vector<Matrix>*>> actors;
+    for (size_t i = 0; i < scene.objects.size(); ++i) {
+        const auto& o = scene.objects[i];
+        const auto& id = o.sidecarName.empty() ? o.name : o.sidecarName;
+        auto binding = spec.physics.find(id);
+        if (binding != spec.physics.end() && binding->second.body != "static") {
+            auto& track = take->tracks[id];
+            track.reserve(frames);
+            actors.emplace_back(i, &track);
+        }
+    }
+    int tick = 0, impact = -1;
+    Matrix triggerWorld = identityMatrix;
+    for (int f = 0; f < frames; ++f) {
+        const int due = static_cast<int>(std::lround(f * spec.physicsSpeed /
+                                                      (scene.fps * InteractiveStepClock::step)));
+        while (tick < due) {
+            simulation.tick(scene, f, false, true);
+            ++tick;
+        }
+        if (f == triggerFrame) {
+            if (!simulation.press(node, f, false)) throw std::runtime_error("Ragdoll failed to start");
+            triggerWorld = scene.worldPoses(f)[node];
+        }
+        if (impact < 0 && simulation.detachedParts()) impact = scene.start + f;
+        if (const auto* pose = simulation.skinOverride()) {
+            const auto toFrame = compose(inverseAffine(scene.worldPoses(f)[node]), triggerWorld);
+            for (const auto& bone : pose->palette) fall.transforms.push_back(compose(toFrame, bone));
+        } else {
+            auto poseBefore = skinPalette(*rig, f, scene.fps);
+            fall.transforms.insert(fall.transforms.end(), poseBefore.begin(), poseBefore.end());
+        }
+        for (auto [i, track] : actors)
+            track->push_back(compose(scene.sequencePose(scene.objects[i], f), simulation.localOffsets[i]));
+    }
+    rig->skinPlacement = SkinPlacement{skin->clips.size(), 0, frames-1, 0, frames-1, false};
+    skin->clips.push_back(std::move(fall));
+    rig->skin = std::move(skin);
+    if (!actors.empty()) {
+        movie.sequence.takes.emplace(name, std::move(take));
+        movie.sequence.placements.push_back({name, {}, 0});
+    }
+    movie.validateSequence();
+    return impact;
 }

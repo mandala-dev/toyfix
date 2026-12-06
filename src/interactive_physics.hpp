@@ -8,6 +8,8 @@
 #include <functional>
 #include <memory>
 
+class btDiscreteDynamicsWorld;
+
 struct PhysicsCollider {
     using Vector = std::array<float, 3>;
     enum class Shape { box, sphere, capsule, cylinder, plane };
@@ -42,9 +44,10 @@ struct HingeMaterialDriver {
 
 class InteractivePhysics {
 public:
-    InteractivePhysics(PhysicsEngine engine, size_t nodes);
+    InteractivePhysics(PhysicsEngine engine, size_t nodes, double speed = 1.0);
     ~InteractivePhysics();
 
+    btDiscreteDynamicsWorld* bulletWorld();
     void add(const Scene& scene, size_t node, int frame, bool dynamic, const PhysicsCollider& collider);
     void push(size_t node, bool playing);
     void addLoop(const Scene& scene, size_t node, const AnimationClip& clip, int blendMs);

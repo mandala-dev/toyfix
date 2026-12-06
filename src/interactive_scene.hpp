@@ -43,6 +43,7 @@ struct InteractiveSpec {
     std::map<std::string, std::string> lookAt;
     std::map<std::string, Channel> channels;
     std::map<std::string, PhysicsCollider> physics;
+    double physicsSpeed = 1.0;
     PhysicsEngine physicsEngine = PhysicsEngine::qu3e;
     std::map<std::string, Click> clicks, releases;
 

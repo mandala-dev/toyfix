@@ -3,6 +3,7 @@
 #include "skin.hpp"
 
 struct PhysicsCollider;
+class btDiscreteDynamicsWorld;
 
 class InteractiveRagdoll {
 public:
@@ -14,12 +15,11 @@ public:
     };
 
     static std::unique_ptr<InteractiveRagdoll> load(const Scene& scene, const fs::path& path,
-        const std::map<std::string, PhysicsCollider>& colliders, bool record);
+        const std::map<std::string, PhysicsCollider>& colliders, btDiscreteDynamicsWorld* world, bool record);
     ~InteractiveRagdoll();
 
     bool trigger(size_t node, int frame, bool playing);
-    bool tick();
-    void resumeClock();
+    bool afterPhysicsStep();
     const std::string& nodeName() const;
     bool active() const;
     bool recording() const;

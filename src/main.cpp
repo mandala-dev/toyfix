@@ -1593,6 +1593,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         if (!interactivePause) history.record(std::move(before));
     };
+    auto storePoseKey = [&](const std::string& clipName, AnimationKey key) {
+        auto previousClips = scene.clips;
+        try {
+            auto& keys=scene.clips.at(clipName).keys;
+            auto at=std::lower_bound(keys.begin(),keys.end(),key.frame,[](const auto& k,int f){return k.frame<f;});
+            if(at!=keys.end() && at->frame==key.frame) {
+
+                if (*at == key) return;
+                *at=key;
+            }
+            else keys.insert(at,key);
+            scene.validateSequence();
+            history.record(scene.objects,-1,{}, {}, {},{},std::move(previousClips));
+        } catch (...) {
+            scene.clips.swap(previousClips);
+            throw;
+        }
+    };
     auto setKey = [&] {
         if (selected < 0 || meshEdit) {
             status = "Select a node to add a key";
@@ -1606,26 +1624,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         seek(frame);
         auto key = poseAtPlayhead();
-        auto previousClips=scene.clips;
         try {
             const auto& p=*scene.previewClip;
             if(frame<p.start) throw std::runtime_error("Key precedes the clip");
-            auto& keys=scene.clips.at(p.clip).keys;
             key.frame=static_cast<int>(std::lround((frame-p.start)*1000.0/scene.fps));
-            auto at=std::lower_bound(keys.begin(),keys.end(),key.frame,[](const auto& k,int f){return k.frame<f;});
-            if(at!=keys.end() && at->frame==key.frame) {
-                key.interpolation = at->interpolation;
-                if (*at == key) { scene.previewKey.reset(); poseMode=true; return; }
-                *at=key;
-            }
-            else keys.insert(at,key);
-            scene.validateSequence();
-            history.record(scene.objects,-1,{}, {}, {},{},std::move(previousClips));
+            for (const auto& existing : scene.clips.at(p.clip).keys)
+                if (existing.frame == key.frame) key.interpolation = existing.interpolation;
+            storePoseKey(p.clip, key);
             scene.previewKey.reset();poseMode=true;
             status="Keyed "+p.clip;
-        } catch(const std::exception& error) {
-            scene.clips=std::move(previousClips);status=error.what();
-        }
+        } catch(const std::exception& error) { status=error.what(); }
     };
     auto changeSelectedKeys = [&](bool erase) {
         if (selectedKeys.empty()) return false;
@@ -2983,7 +2991,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             if (interactive)
                 throw std::runtime_error("Exit Interactive mode before issuing scene commands");
             if ((scene.previewClip || previewSkin) && command!="save_scene" && command!="set_frame" &&
-                command!="set_playing" && command!="close_clip" && command!="open_clip" && command!="create_clip" && command!="key_material_property" && command!="remove_material_key" && command!="set_palette_swatch" && command!="register_image")
+                command!="set_playing" && command!="close_clip" && command!="open_clip" && command!="create_clip" && command!="key_clip_pose" && command!="key_material_property" && command!="remove_material_key" && command!="set_palette_swatch" && command!="register_image")
                 closeClip();
             clearKeyEditTarget();
             finishViewGesture();
@@ -3018,6 +3026,43 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     }
                 } else if (mode!="automatic" || !(args>>std::ws).eof()) throw std::runtime_error("Expected automatic or custom");
                 applyRecordSet(choice);
+            } else if (command == "bake_ragdoll_take") {
+                std::istringstream input(argument);
+                std::string name;
+                int at;
+                if (!(input >> std::quoted(name) >> at) || !validNewNodeName(name) ||
+                    at < scene.start || at >= scene.end || scene.clips.count(name) ||
+                    scene.sequence.takes.count(name) || scene.sequence.materialClips.count(name))
+                    throw std::runtime_error("Expected a new take name and a trigger frame before the movie ends");
+                Scene movie = scene;
+                const int impact = bakeRagdollMovie(movie, renderer, path, physicsOverride, name, at-scene.start);
+                history.record(scene.objects,-1,{}, {}, {},scene.sequence);
+                scene.objects.swap(movie.objects);
+                std::swap(scene.sequence, movie.sequence);
+                playing = false;
+                refreshTracks();
+                redraw = true;
+                return std::string("{\"breakaway_frame\":") + (impact < 0 ? "null" : std::to_string(impact)) + "}";
+            } else if (command == "key_clip_pose") {
+                std::istringstream input(argument);
+                input.imbue(std::locale::classic());
+                std::string clip;
+                int local;
+                AnimationKey key;
+                if (!(input >> std::quoted(clip) >> local) || !scene.clips.count(clip) || local < 0 || local > last)
+                    throw std::runtime_error("Expected a pose clip and a local frame inside the movie duration");
+                for (auto* values : {&key.translate, &key.rotate, &key.scale})
+                    for (auto& v : *values)
+                        if (!(input >> v) || !std::isfinite(v) || (values == &key.scale && v <= 0))
+                            throw std::runtime_error("Invalid pose transform");
+                key.frame = static_cast<int>(std::lround(local*1000.0/scene.fps));
+                storePoseKey(clip, key);
+                redraw = true;
+            } else if (command == "inspect_camera") {
+                if (!argument.empty() && scene.cameraNode(argument) < 0)
+                    throw std::runtime_error("Unknown inspection camera");
+                inspectCamera(argument);
+                redraw = true;
             } else if (command == "create_clip") {
                 createClip(argument);
             } else if (command == "create_material_clip") {

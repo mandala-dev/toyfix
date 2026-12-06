@@ -11,7 +11,9 @@ class InteractiveStepClock {
     using Clock = std::chrono::steady_clock;
     Clock::time_point last = Clock::now();
     double remainder = 0;
+    double speed;
 public:
+    explicit InteractiveStepClock(double speed = 1.0) : speed(speed) {}
     static constexpr float step = 1.0f / 60.0f;
     void resume() { last = Clock::now(); }
 
@@ -24,7 +26,7 @@ public:
             remainder = 0;
             return 0;
         }
-        remainder += std::min(elapsed, .1);
+        remainder += std::min(elapsed, .1) * speed;
         const int count = static_cast<int>(remainder / step);
         remainder -= count * static_cast<double>(step);
         return count;

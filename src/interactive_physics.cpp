@@ -557,7 +557,12 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
     }
 };
 
-InteractivePhysics::InteractivePhysics(PhysicsEngine engine, size_t nodes) : dynamicBodies(nodes), authoredDynamicPoses(nodes) {
+btDiscreteDynamicsWorld* InteractivePhysics::bulletWorld() {
+    auto* bullet = dynamic_cast<Backend::BulletWorld*>(backend.get());
+    return bullet ? &bullet->world : nullptr;
+}
+
+InteractivePhysics::InteractivePhysics(PhysicsEngine engine, size_t nodes, double speed) : dynamicBodies(nodes), authoredDynamicPoses(nodes), clock(speed) {
     if (engine == PhysicsEngine::reactphysics3d) backend = std::make_unique<Backend::ReactWorld>(nodes);
     else if (engine == PhysicsEngine::bullet3) backend = std::make_unique<Backend::BulletWorld>(nodes);
     else backend = std::make_unique<Backend::Qu3eWorld>(nodes);

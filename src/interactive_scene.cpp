@@ -40,6 +40,11 @@ InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs:
                 const auto engine = parsePhysicsEngine(value);
                 if (!engine) fail();
                 result.physicsEngine = *engine;
+            } else if (key == "physics_speed") {
+                std::istringstream input(value);
+                input.imbue(std::locale::classic());
+                if (!(input >> result.physicsSpeed) || !input.eof() ||
+                    !(result.physicsSpeed > 0 && result.physicsSpeed <= 1)) fail();
             }
             else if ((key == "channels" || key == "on_click" || key == "on_release" || key == "physics" ||
                       key == "material_drivers" || key == "on_start" || key == "on_contact" ||
