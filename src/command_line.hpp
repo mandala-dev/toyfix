@@ -7,6 +7,7 @@
 struct CommandLine {
     std::filesystem::path scene;
     std::optional<std::string> liveId;
+    bool disableSaveWarning = false;
     bool info = false, raw = false, interactive = false, mouseCamera = true, help = false;
 };
 

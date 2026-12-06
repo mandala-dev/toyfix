@@ -55,12 +55,12 @@ outside the default discovery paths, pass `-DCMAKE_PREFIX_PATH=/path/to/install`
 The initial phone build targets 64-bit ARM, Android 8.0 (API 26) or newer,
 and OpenGL ES 3.0. It opens the bundled chair scene in landscape and keeps
 the editable project in app-private storage. The editor retains its desktop
-keyboard shortcuts. On the main Android viewport, tap **Orbit**, **Pan**, or
-**Zoom** in the top toolbar, then drag with the stylus or a finger. Drag up to
-zoom in and down to zoom out. Tap **Select** to pick objects again. The
-timeline remains available in every tool. On a keyboard, **Alt+1** through
-**Alt+4** select the four tools in order. **Alt+arrow keys** operate the
-selected navigation tool.
+keyboard shortcuts. On the main Android viewport, tap the top button to switch between
+**Select** and **Orbit**. Tap with a finger or stylus to select, or drag in Orbit
+to rotate the view. In either mode, slide two fingers to pan and pinch or spread
+them to zoom around their midpoint. You can pan and zoom in the same gesture.
+The timeline keeps its own controls. **Alt+1** selects Select, **Alt+2** selects
+Orbit, and **Alt+arrows** rotate the view in Orbit mode.
 
 On Linux, use the same submodules and sibling Plague Scheme checkout as the
 desktop build. Install JDK 17, CMake, Ninja, Bash and Python 3. Set
@@ -259,6 +259,10 @@ camera controls default to enabled. **--no-mouse-camera** disables mouse pan,
 orbit and wheel zoom during Interactive runs in this window. Gameplay clicks
 and keyboard controls still work. **Esc** returns to the editor. Use **--help**
 for the complete command line.
+
+For development checks, launch with `toyfix --disable-save-warning project.toyfix`.
+Closing that window discards unsaved edits immediately. Opening another scene
+or starting a new one still prompts if the current scene has unsaved edits.
 
 ### Windows crash reports
 

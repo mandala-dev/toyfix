@@ -1,5 +1,6 @@
 #ifdef __ANDROID__
 #include <bitgui/navigation_toolbar.hpp>
+#include "../android/viewport_gesture.hpp"
 #endif
 #include "app_control.hpp"
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -22,6 +23,7 @@
 #include <bitgui/numeric_hud_menu.hpp>
 #include "renderer.hpp"
 #include "viewport_camera.hpp"
+#include "viewport_edit.hpp"
 #include "video_export.hpp"
 
 #include <SDL3/SDL.h>
@@ -92,33 +94,30 @@ constexpr int videoDialog = 3;
 
 constexpr int saveAsDialog = 4;
 
-void SDLCALL saveDialogResult(void* userdata, const char* const* files, int) {
+void postDialogResult(int code, char* ownedPath = nullptr) {
     SDL_Event event{};
     event.type = SDL_EVENT_USER;
-    event.user.code = *static_cast<const int*>(userdata);
-    event.user.data1 = files && files[0] ? SDL_strdup(files[0]) : nullptr;
-    if (!SDL_PushEvent(&event)) SDL_free(event.user.data1);
+    event.user.code = code;
+    event.user.data1 = ownedPath;
+    if (!SDL_PushEvent(&event)) SDL_free(ownedPath);
+}
+
+void SDLCALL saveDialogResult(void* userdata, const char* const* files, int) {
+    postDialogResult(*static_cast<const int*>(userdata), files && files[0] ? SDL_strdup(files[0]) : nullptr);
 }
 
 void SDLCALL dialogResult(void* userdata, const char* const* files, int) {
+    const int code = *static_cast<const int*>(userdata);
     if (!files) {
         SDL_Log("File dialog failed: %s", SDL_GetError());
 #if defined(__linux__) && !defined(__ANDROID__)
-        if (*static_cast<const int*>(userdata) == sceneDialog) {
-            SDL_Event event{};
-            event.type = SDL_EVENT_USER;
-            event.user.code = scenePickerFallback;
-            SDL_PushEvent(&event);
-        }
+        if (code == sceneDialog) postDialogResult(scenePickerFallback);
 #endif
         return;
     }
-    if (!files[0]) return;
-    SDL_Event event{};
-    event.type = SDL_EVENT_USER;
-    event.user.code = *static_cast<const int*>(userdata);
-    event.user.data1 = SDL_strdup(files[0]);
-    if (!event.user.data1 || !SDL_PushEvent(&event)) SDL_free(event.user.data1);
+    if (files[0]) {
+        if (auto* path = SDL_strdup(files[0])) postDialogResult(code, path);
+    }
 }
 
 void chooseFile(SDL_Window* window, bool shader, bool allowImport = true) {
@@ -339,7 +338,7 @@ void removeSceneNode(Scene& scene, int index) {
     for (const auto& p:scene.sequence.placements) {
         if ((!p.node.empty() && removedNode.matchesSidecarName(p.node)) ||
             (scene.sequence.takes.count(p.clip) && scene.sequence.takes.at(p.clip)->tracks.count(
-                removedNode.sidecarName.empty()?removedNode.name:removedNode.sidecarName)))
+                removedNode.bindingName())))
             throw std::runtime_error("Remove the node's clip placements before deleting it");
     }
     std::vector<std::pair<int, std::vector<Matrix>>> children;
@@ -367,271 +366,6 @@ void removeSceneNode(Scene& scene, int index) {
 
 }
 
-using AxisVector = std::array<float, 3>;
-
-AxisVector cross(const AxisVector& a, const AxisVector& b) {
-    return {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]};
-}
-
-float dot(const AxisVector& a, const AxisVector& b) {
-    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
-}
-
-Matrix axisOffset(AxisVector axis, float cosine, float sine) {
-    const float length = std::hypot(axis[0], axis[1], axis[2]);
-    if (length == 0) throw std::runtime_error("Rotation axis has zero length");
-    const float x = axis[0]/length, y = axis[1]/length, z = axis[2]/length;
-    const float c = cosine, t = 1 - c;
-    return {c+x*x*t, y*x*t+z*sine, z*x*t-y*sine, 0,
-            x*y*t-z*sine, c+y*y*t, z*y*t+x*sine, 0,
-            x*z*t+y*sine, y*z*t-x*sine, c+z*z*t, 0,
-            0, 0, 0, 1};
-}
-
-struct ParentViewBasis {
-    AxisVector rowX, rowY, rowZ;
-    float determinant;
-};
-
-ParentViewBasis parentViewBasis(const Matrix& parentView) {
-    const AxisVector a{parentView[0], parentView[1], parentView[2]};
-    const AxisVector b{parentView[4], parentView[5], parentView[6]};
-    const AxisVector c{parentView[8], parentView[9], parentView[10]};
-    const auto cofactor = cross(b, c);
-    return {cofactor, cross(c, a), cross(a, b), dot(a, cofactor)};
-}
-
-Matrix trackballOffset(const Matrix& parentView, float dx, float dy) {
-    const auto [rowX, rowY, rowZ, determinant] = parentViewBasis(parentView);
-    if (!std::isfinite(determinant) || determinant == 0)
-        throw std::runtime_error("Cannot rotate under a singular parent transform");
-    const float sign = determinant < 0 ? -1.0f : 1.0f;
-    const AxisVector eyeAxis{-dy * sign, dx * sign, 0};
-    const float radians = std::hypot(dx, dy) * .008726646f;
-    return axisOffset({dot(rowX, eyeAxis), dot(rowY, eyeAxis),
-                       dot(rowZ, eyeAxis)}, std::cos(radians), std::sin(radians));
-}
-
-AxisVector viewPlaneMove(const Matrix& parentView, const Matrix& projection, float clipW,
-                         float screenX, float screenY) {
-    const float projectionDet = projection[0] * projection[5] - projection[4] * projection[1];
-    if (!(clipW > 0) || projectionDet == 0)
-        throw std::runtime_error("Cannot move a node from this view");
-    const AxisVector eye{
-        clipW * (projection[5] * screenX - projection[4] * screenY) / projectionDet,
-        clipW * (projection[0] * screenY - projection[1] * screenX) / projectionDet,
-        0
-    };
-    const auto [rowX, rowY, rowZ, determinant] = parentViewBasis(parentView);
-    if (!std::isfinite(determinant) || determinant == 0)
-        throw std::runtime_error("Cannot move under a singular parent transform");
-    const AxisVector offset{dot(rowX, eye) / determinant,
-                            dot(rowY, eye) / determinant,
-                            dot(rowZ, eye) / determinant};
-    if (!std::all_of(offset.begin(), offset.end(), [](float value) { return std::isfinite(value); }))
-        throw std::runtime_error("Move exceeds the scene's numeric range");
-    return offset;
-}
-
-struct ScreenAxisDrag {
-    float x = 0, y = 0, perspective = 0;
-
-    float amount(float dx, float dy) const {
-        const float lengthSquared = x * x + y * y;
-        if (lengthSquared == 0)
-            throw std::runtime_error("Local axis points toward the view; orbit to move it");
-        float along = (dx * x + dy * y) / lengthSquared;
-        if (along * perspective > .95f) along = .95f / perspective;
-        return along / (1 - along * perspective);
-    }
-};
-
-ScreenAxisDrag projectMoveAxis(const Matrix& parentView, const Matrix& projection,
-                               const Matrix& basePose, const Matrix& clipPose,
-                               char axis, float ndcX, float ndcY) {
-    const int column = 4 * (axis - 'x');
-    const AxisVector local{basePose[column], basePose[column + 1], basePose[column + 2]};
-    const float length = std::hypot(local[0], local[1], local[2]);
-    const float w = clipPose[15];
-    if (!(length > 0) || !(w > 0) || !(ndcX > 0) || !(ndcY > 0)) return {};
-    AxisVector eye{};
-    for (int row = 0; row < 3; ++row)
-        for (int col = 0; col < 3; ++col)
-            eye[row] += parentView[4 * col + row] * (local[col] / length);
-    std::array<float, 4> direction{};
-    for (int row = 0; row < 4; ++row)
-        for (int col = 0; col < 3; ++col)
-            direction[row] += projection[4 * col + row] * eye[col];
-
-    // Project the axis derivative at the node origin, accounting for zoom and depth.
-    const float x = (direction[0] - clipPose[12] / w * direction[3]) / (w * ndcX);
-    const float y = (direction[1] - clipPose[13] / w * direction[3]) / (w * ndcY);
-    const float reference = std::hypot(eye[0], eye[1], eye[2]) / w *
-                            std::max(std::abs(projection[0] / ndcX),
-                                     std::abs(projection[5] / ndcY));
-    if (!std::isfinite(x) || !std::isfinite(y) || !(std::hypot(x, y) > .015f * reference))
-        return {};
-    return {x, y, direction[3] / w};
-}
-
-struct ProjectedPoint { float x, y, depth; };
-
-std::optional<ProjectedPoint> projectMeshPoint(const MeshPoint& point, const Matrix& clip, Viewport view) {
-    std::array<float, 4> p{};
-    for (int row = 0; row < 4; ++row) {
-        p[row] = clip[12 + row];
-        for (int col = 0; col < 3; ++col) p[row] += clip[col * 4 + row] * point[col];
-    }
-    const float w = p[3];
-    if (!(w > 0) || std::abs(p[0]) >= w || std::abs(p[1]) >= w || std::abs(p[2]) > w)
-        return std::nullopt;
-    return ProjectedPoint{view.x + (p[0] / w + 1) * view.width * .5f,
-                          view.y + (p[1] / w + 1) * view.height * .5f, (p[2] / w + 1) * .5f};
-}
-
-std::optional<unsigned> pickMeshPoint(const Object& object, const Matrix& clip,
-                                      Viewport view, int x, int y, float scaleX, float scaleY) {
-    std::optional<unsigned> picked;
-    constexpr float pickRadius = 14;
-    float best = pickRadius * pickRadius;
-    float bestDepth = 1;
-    for (const auto& [id, point] : meshPoints(object)) {
-        const auto pos = projectMeshPoint(point, clip, view);
-        if (!pos) continue;
-        const float dx = (pos->x - (x + .5f)) / scaleX;
-        const float dy = (pos->y - (y + .5f)) / scaleY;
-        const float distance = dx * dx + dy * dy;
-        if (!(distance < best || (picked && distance == best && pos->depth < bestDepth))) continue;
-        // A corner can lie on a pixel boundary. Sample its immediate
-        // neighborhood so rasterization on an adjoining face cannot mask it.
-        const int cx = static_cast<int>(pos->x), cy = static_cast<int>(pos->y);
-        const int left = std::max(view.x, cx - 1), bottom = std::max(view.y, cy - 1);
-        const int right = std::min(view.x + view.width - 1, cx + 1);
-        const int top = std::min(view.y + view.height - 1, cy + 1);
-        const int sampleWidth = right - left + 1, sampleHeight = top - bottom + 1;
-        std::array<unsigned char, 9 * 4> pixels{};
-        glReadPixels(left, bottom, sampleWidth, sampleHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-        unsigned deepest = 0;
-        for (int j = 0; j < sampleWidth * sampleHeight; ++j) {
-            const auto* p = pixels.data() + j * 4;
-            deepest = std::max(deepest, unsigned(p[0] << 16 | p[1] << 8 | p[2]));
-        }
-        if (pos->depth > deepest / 16777215.f + .00002f) continue;
-        best = distance;
-        bestDepth = pos->depth;
-        picked = id;
-    }
-    return picked;
-}
-
-struct VertexSnapDrag {
-    struct Target { MeshPoint point; ProjectedPoint screen; };
-    Matrix clip;
-    Viewport view;
-    std::optional<MeshPoint> anchor;
-    std::optional<ProjectedPoint> marker;
-    std::optional<AxisVector> axis;
-    std::vector<Target> targets;
-
-    void begin(const Scene& scene, size_t edited, const std::vector<Matrix>& world,
-               const MeshSelection* selection, const Matrix& worldToClip,
-               Viewport viewport, float x, float y, char lockedAxis, int frame) {
-        view = viewport;
-        anchor.reset();
-        marker.reset();
-        axis.reset();
-        targets.clear();
-
-        const auto& editedNode = scene.objects[edited];
-        const Matrix& basis = selection ? world[edited] :
-            editedNode.parent < 0 ? identityMatrix : world[editedNode.parent];
-        clip = compose(worldToClip, basis);
-        const AxisVector a{basis[0], basis[1], basis[2]};
-        const AxisVector b{basis[4], basis[5], basis[6]};
-        const AxisVector c{basis[8], basis[9], basis[10]};
-        const AxisVector rows[]{cross(b, c), cross(c, a), cross(a, b)};
-        const float determinant = dot(a, rows[0]);
-        if (!std::isfinite(determinant) || determinant == 0) return;
-        if (lockedAxis) {
-            const int col = lockedAxis - 'x';
-            const auto& base = selection || editedNode.poses.empty() ? identityMatrix :
-                editedNode.poses[editedNode.poses.size() == 1 ? 0 : frame];
-            AxisVector direction{base[4 * col], base[4 * col + 1], base[4 * col + 2]};
-            const auto length = std::hypot(direction[0], direction[1], direction[2]);
-            if (!(length > 0)) return;
-            for (auto& v : direction) v /= length;
-            axis = direction;
-        }
-
-        std::vector<bool> subtree(scene.objects.size());
-        float best = std::numeric_limits<float>::infinity();
-        for (size_t object = 0; object < scene.objects.size(); ++object) {
-            const auto parent = scene.objects[object].parent;
-            subtree[object] = object == edited || (parent >= 0 && subtree[parent]);
-            const auto& transform = world[object];
-            for (const auto& [id, vertex] : meshPoints(scene.objects[object])) {
-                const bool moving = selection ? object == edited && selection->count(id) : subtree[object];
-                MeshPoint point = vertex;
-                if (!selection || object != edited) {
-                    AxisVector relative{};
-                    for (int i = 0; i < 3; ++i) {
-                        relative[i] = transform[12 + i] - basis[12 + i];
-                        for (int j = 0; j < 3; ++j) relative[i] += transform[4 * j + i] * vertex[j];
-                    }
-                    for (int i = 0; i < 3; ++i) point[i] = dot(rows[i], relative) / determinant;
-                }
-                const auto screen = projectMeshPoint(point, clip, view);
-                if (!screen) continue;
-                if (moving) {
-                    const float distance = std::hypot(screen->x - x, screen->y - y);
-                    if (distance < best) {
-                        best = distance;
-                        anchor = point;
-                    }
-                } else {
-                    targets.push_back({point, *screen});
-                }
-            }
-        }
-    }
-
-    MeshPoint snap(MeshPoint offset, float x, float y) {
-        marker.reset();
-        if (!anchor) return offset;
-        MeshPoint moved = *anchor;
-        for (int i = 0; i < 3; ++i) moved[i] += offset[i];
-        const auto screen = projectMeshPoint(moved, clip, view);
-        const Target* closest = nullptr;
-        MeshPoint closestOffset{};
-        float best = 14;
-        for (const auto& target : targets) {
-            MeshPoint candidate{};
-            for (int i = 0; i < 3; ++i) candidate[i] = target.point[i] - (*anchor)[i];
-            if (axis) {
-                const float along = dot(candidate, *axis);
-                bool aligned = true;
-                for (int i = 0; i < 3; ++i)
-                    if (std::abs(candidate[i] - along * (*axis)[i]) > .00001f) aligned = false;
-                if (!aligned) continue;
-            }
-            const float cursorDistance = std::hypot(target.screen.x - x, target.screen.y - y);
-            const float anchorDistance = screen ? std::hypot(target.screen.x - screen->x,
-                                                             target.screen.y - screen->y) :
-                                                   std::numeric_limits<float>::infinity();
-            const float distance = std::min(cursorDistance, anchorDistance + 3);
-            if (distance < best ||
-                (closest && distance == best && target.screen.depth < closest->screen.depth)) {
-                closest = &target;
-                closestOffset = candidate;
-                best = distance;
-            }
-        }
-        if (!closest) return offset;
-        marker = closest->screen;
-        return closestOffset;
-    }
-};
-
 void drawSnapMarker(bitgui::Canvas& canvas, const ProjectedPoint& point) {
     const int x = static_cast<int>(point.x), y = static_cast<int>(point.y);
     for (const auto& rect : {std::array<int, 4>{x - 6, y - 6, 13, 1},
@@ -639,76 +373,6 @@ void drawSnapMarker(bitgui::Canvas& canvas, const ProjectedPoint& point) {
                              {x + 6, y - 5, 1, 11}}) {
         canvas.rect(rect[0], rect[1], rect[2], rect[3], {.85f, 1, .30f});
     }
-}
-
-void rotateAroundPivot(Matrix& pose, const Matrix& offset) {
-    const auto original = pose;
-    pose = compose(offset, original);
-    std::copy(original.begin() + 12, original.end(), pose.begin() + 12);
-}
-
-void rotateSceneNode(Scene& scene, const std::string& argument, bool lcs = false) {
-    std::istringstream input(argument);
-    input.imbue(std::locale::classic());
-    std::string name;
-    char axis;
-    float degrees;
-    if (!(input >> std::quoted(name) >> axis >> degrees) ||
-        axis < 'x' || axis > 'z' || !std::isfinite(degrees))
-        throw std::runtime_error("Expected a node name, x/y/z axis and finite degrees");
-    const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
-        [&](const Object& object) { return object.name == name; });
-    if (node == scene.objects.end()) throw std::runtime_error("Unknown node: " + name);
-    auto poses = node->poses;
-    if (poses.empty()) poses.push_back(identityMatrix);
-    const auto rotation = axisRotation(axis - 'x', std::remainder(degrees, 360.0f));
-    for (auto& pose : poses) {
-        auto offset = rotation;
-        if (lcs) {
-            const int column = 4 * (axis - 'x');
-            const int a = (axis - 'x' + 1) % 3;
-            const int b = (axis - 'x' + 2) % 3;
-            offset = axisOffset({pose[column], pose[column + 1], pose[column + 2]},
-                                rotation[4 * a + a], rotation[4 * a + b]);
-        }
-        rotateAroundPivot(pose, offset);
-    }
-    node->poses.swap(poses);
-
-}
-
-void transformNode(Scene& scene, const std::string& name, char mode, char axis, float amount) {
-    if (!std::isfinite(amount) || (mode == 's' && amount <= 0))
-        throw std::runtime_error("Scale must be positive and transform values must be finite");
-    if (mode == 'r') {
-        std::ostringstream argument;
-        argument.imbue(std::locale::classic());
-        argument << std::quoted(name) << ' ' << (axis ? axis : 'z') << ' '
-                 << std::setprecision(std::numeric_limits<float>::max_digits10) << amount;
-        rotateSceneNode(scene, argument.str(), true);
-        return;
-    }
-    const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
-        [&](const Object& object) { return object.name == name; });
-    if (node == scene.objects.end()) throw std::runtime_error("Unknown node: " + name);
-    auto poses = node->poses;
-    if (poses.empty()) poses.push_back(identityMatrix);
-    const int column = axis ? (axis - 'x') * 4 : 0;
-    for (auto& pose : poses) {
-        if (mode == 's') {
-            for (int col = 0; col < 12; col += 4) {
-                if (axis && col != column) continue;
-                for (int i = 0; i < 3; ++i) pose[col + i] *= amount;
-            }
-        } else {
-            const float length = std::hypot(pose[column], pose[column + 1], pose[column + 2]);
-            if (length == 0) throw std::runtime_error("Local move axis has zero length");
-            for (int i = 0; i < 3; ++i) pose[12 + i] += amount * (pose[column + i] / length);
-        }
-        if (!std::all_of(pose.begin(), pose.end(), [](float n) { return std::isfinite(n); }))
-            throw std::runtime_error("Transform exceeds the scene's numeric range");
-    }
-    node->poses.swap(poses);
 }
 
 bool openHelp() {
@@ -788,6 +452,13 @@ struct DocumentRequest {
     bool chooseTemplate = false;
 };
 
+char keyDigit(SDL_Keycode key) {
+    if (key >= SDLK_0 && key <= SDLK_9) return static_cast<char>(key);
+    if (key == SDLK_KP_0) return '0';
+    if (key >= SDLK_KP_1 && key <= SDLK_KP_9) return static_cast<char>('1' + key - SDLK_KP_1);
+    return '\0';
+}
+
 bool newSceneShortcut(const SDL_KeyboardEvent& key) {
     const bool ctrl = (key.mod & SDL_KMOD_CTRL) != 0;
     const bool cmd = (key.mod & SDL_KMOD_GUI) != 0;
@@ -802,7 +473,7 @@ DocumentRequest newDocument(std::string_view name = "empty") {
 DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, bool untitled,
                  const AppControl& control, std::unique_ptr<Renderer>& replacement,
                  std::optional<PhysicsEngine> physicsOverride, VideoExport& videoExport,
-                 bool startInteractive, bool mouseCamera, OverlayFonts& overlayFonts, fs::path& workspaceRoot) {
+                 bool startInteractive, const CommandLine& options, OverlayFonts& overlayFonts, fs::path& workspaceRoot) {
     auto& scene = renderer.scene;
     auto& app = scene.settings;
     const int last = static_cast<int>(scene.cameras.size()) - 1;
@@ -1105,9 +776,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     bool recordSetLoaded=false, recordHud=false;
     RecordCandidates candidates;
     std::vector<std::string> recordRows;
+    auto interactionSpec = [&] {
+        auto sidecar = path;
+        return projectScript ? projectScript->spec : InteractiveSpec::load(sidecar += ".inter");
+    };
+    auto makeRun = [&](int at, bool recording) {
+        return std::make_unique<InteractiveRun>(renderer, path, interactionSpec(), at,
+                                                physicsOverride, recording, projectScript.get());
+    };
     auto loadRecordSet = [&] {
-        auto sidecar=path;
-        const auto spec=projectScript ? projectScript->spec : InteractiveSpec::load(sidecar += ".inter");
+        const auto spec = interactionSpec();
         if (!recordSetLoaded) {
             if(!projectScript) scene.recordSet=spec.recordNodes;
             savedRecordSet=scene.recordSet;
@@ -1229,7 +907,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         std::string node;
         if(!take) {
             const auto& o=scene.objects.at(target);
-            node=o.sidecarName.empty()?o.name:o.sidecarName;
+            node=o.bindingName();
         }
         scene.sequence.placements.push_back({name,node,at});
         try {scene.validateSequence();} catch(...) {scene.sequence=std::move(before);throw;}
@@ -1292,7 +970,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
         } else {
             const auto& node = scene.objects[camera];
-            const auto name = node.sidecarName.empty() ? node.name : node.sidecarName;
+            const auto name = node.bindingName();
             Navigation step;
             const auto pivot = cameraPivots.find(name);
             if (pivot != cameraPivots.end()) {
@@ -1593,23 +1271,23 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         if (!interactivePause) history.record(std::move(before));
     };
-    auto storePoseKey = [&](const std::string& clipName, AnimationKey key) {
+    auto storePoseKey = [&](const std::string& clipName, AnimationKey key, bool preserveInterpolation) {
+        auto& keys = scene.clips.at(clipName).keys;
+        auto at = std::lower_bound(keys.begin(), keys.end(), key.frame,
+            [](const AnimationKey& existing, int frame) { return existing.frame < frame; });
+        const bool replace = at != keys.end() && at->frame == key.frame;
+        if (replace && preserveInterpolation) key.interpolation = at->interpolation;
+        if (replace && *at == key) return;
         auto previousClips = scene.clips;
+        if (replace) *at = key;
+        else keys.insert(at, key);
         try {
-            auto& keys=scene.clips.at(clipName).keys;
-            auto at=std::lower_bound(keys.begin(),keys.end(),key.frame,[](const auto& k,int f){return k.frame<f;});
-            if(at!=keys.end() && at->frame==key.frame) {
-
-                if (*at == key) return;
-                *at=key;
-            }
-            else keys.insert(at,key);
             scene.validateSequence();
-            history.record(scene.objects,-1,{}, {}, {},{},std::move(previousClips));
         } catch (...) {
             scene.clips.swap(previousClips);
             throw;
         }
+        history.record(scene.objects, -1, {}, {}, {}, {}, std::move(previousClips));
     };
     auto setKey = [&] {
         if (selected < 0 || meshEdit) {
@@ -1617,7 +1295,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             return;
         }
         const auto& node = scene.objects[selected];
-        const auto& name = node.sidecarName.empty() ? node.name : node.sidecarName;
+        const auto& name = node.bindingName();
         if (name.empty() || name.find_first_of("\r\n\t") != std::string::npos) {
             status = "Node name is incompatible with animation YAML";
             return;
@@ -1628,9 +1306,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             const auto& p=*scene.previewClip;
             if(frame<p.start) throw std::runtime_error("Key precedes the clip");
             key.frame=static_cast<int>(std::lround((frame-p.start)*1000.0/scene.fps));
-            for (const auto& existing : scene.clips.at(p.clip).keys)
-                if (existing.frame == key.frame) key.interpolation = existing.interpolation;
-            storePoseKey(p.clip, key);
+            storePoseKey(p.clip, key, true);
             scene.previewKey.reset();poseMode=true;
             status="Keyed "+p.clip;
         } catch(const std::exception& error) { status=error.what(); }
@@ -1843,12 +1519,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (scene.sequence.takes.count(name) || scene.sequence.materialClips.count(name)) return {name,{},0};
         if (target<0) throw std::runtime_error("Select a target node");
         const auto& node=scene.objects.at(target);
-        return {name,node.sidecarName.empty()?node.name:node.sidecarName,0};
+        return {name,node.bindingName(),0};
     };
     auto createClip = [&](const std::string& name, const std::string& material = std::string{}) {
         if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
             throw std::runtime_error("Use letters, digits, underscores or hyphens for a clip name");
-        if (scene.sequence.materialClips.count(name) || scene.clips.count(name) || scene.sequence.takes.count(name)) throw std::runtime_error("Clip name already exists");
+        if (scene.hasClip(name)) throw std::runtime_error("Clip name already exists");
         if (!material.empty()) {
             if (!scene.materials.count(material) || scene.materials.at(material).properties.empty())
                 throw std::runtime_error("Material has no editable properties");
@@ -2487,7 +2163,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             running = false;
         }
     };
-    auto switchDocument = [&](DocumentRequest request) {
+    auto switchDocument = [&](DocumentRequest request, bool warnBeforeDiscard = true) {
         if (choosingSceneSave) return;
         closeNavigator();
         if (transformMenu) {
@@ -2500,7 +2176,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         stopInlineEdit();
         if (transformMode) endTransform(false);
         app.captureWindow(window);
-        if (isDirty()) {
+        if (warnBeforeDiscard && isDirty()) {
             const SDL_MessageBoxButtonData buttons[] = {
                 {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Save"},
                 {0, 2, "Discard"},
@@ -2550,7 +2226,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         // Give the replacement run the authored data while keeping the paused run recoverable.
         for (auto& entry : pausedPoses) scene.objects[entry.node].poses.swap(entry.authored);
         try {
-            auto next = std::make_unique<InteractiveRun>(renderer, path, editFrame, physicsOverride, recording, projectScript.get());
+            auto next = makeRun(editFrame, recording);
             run = std::move(next);
         } catch (const std::exception& error) {
             for (auto& entry : pausedPoses) scene.objects[entry.node].poses.swap(entry.authored);
@@ -2662,6 +2338,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
 #ifdef __ANDROID__
     using bitgui::NavigationTool;
+    auto navigationToolbar = [&](int width, int height) {
+        return bitgui::NavigationToolbar(width, height, SDL_GetWindowDisplayScale(window),
+                                         bitgui::NavigationToolbar::Layout::selectOrbit);
+    };
+    ViewportGesture fingers;
+    bool penDown = false;
     NavigationTool penTool = NavigationTool::select;
     struct ToolPress { SDL_MouseID pointer; int x, y; bool drag; };
     std::optional<ToolPress> toolPress;
@@ -2690,7 +2372,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (viewedNode >= 0) {
             displayNavigation = {};
             const auto& node = scene.objects[viewedNode];
-            const auto pivot = cameraPivots.find(node.sidecarName.empty() ? node.name : node.sidecarName);
+            const auto pivot = cameraPivots.find(node.bindingName());
             if (pivot != cameraPivots.end()) displayNavigation.focus = pivot->second;
         }
         renderer.draw(frame, displayView, RenderPass::scene, displayNavigation, (interactive && !interactivePause) || renderView ? -1 : selected,
@@ -2864,7 +2546,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
 #ifdef __ANDROID__
         if (showPenTools())
-            bitgui::NavigationToolbar(width, height, SDL_GetWindowDisplayScale(window)).draw(canvas, penTool, hudAccent);
+            navigationToolbar(width, height).draw(canvas, penTool, hudAccent);
 #endif
         if (transformMenu && overlayFonts.hasFont() && !(placingClip && clipDrop))
             transformMenu->draw(canvas, width, height, hudAccent);
@@ -2895,7 +2577,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             loadRecordSet();
             if (candidates.resolve(scene.recordSet).empty()) { openRecordHud(); return; }
         }
-        run = std::make_unique<InteractiveRun>(renderer, path, frame, physicsOverride, recording, projectScript.get());
+        run = makeRun(frame, recording);
         scene.previewKey.reset();
         poseMode = false;
         selectedKeys.clear();
@@ -2990,8 +2672,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 throw std::runtime_error("Finish the mouse transform first");
             if (interactive)
                 throw std::runtime_error("Exit Interactive mode before issuing scene commands");
-            if ((scene.previewClip || previewSkin) && command!="save_scene" && command!="set_frame" &&
-                command!="set_playing" && command!="close_clip" && command!="open_clip" && command!="create_clip" && command!="key_clip_pose" && command!="key_material_property" && command!="remove_material_key" && command!="set_palette_swatch" && command!="register_image")
+            static constexpr std::string_view clipEditorCommands[] = {
+                "save_scene", "set_frame", "set_playing", "close_clip", "open_clip", "create_clip",
+                "key_clip_pose", "key_material_property", "remove_material_key", "set_palette_swatch", "register_image"
+            };
+            if ((scene.previewClip || previewSkin) &&
+                std::find(std::begin(clipEditorCommands), std::end(clipEditorCommands), command) == std::end(clipEditorCommands))
                 closeClip();
             clearKeyEditTarget();
             finishViewGesture();
@@ -3031,8 +2717,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 std::string name;
                 int at;
                 if (!(input >> std::quoted(name) >> at) || !validNewNodeName(name) ||
-                    at < scene.start || at >= scene.end || scene.clips.count(name) ||
-                    scene.sequence.takes.count(name) || scene.sequence.materialClips.count(name))
+                    at < scene.start || at >= scene.end || scene.hasClip(name))
                     throw std::runtime_error("Expected a new take name and a trigger frame before the movie ends");
                 Scene movie = scene;
                 const int impact = bakeRagdollMovie(movie, renderer, path, physicsOverride, name, at-scene.start);
@@ -3056,7 +2741,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         if (!(input >> v) || !std::isfinite(v) || (values == &key.scale && v <= 0))
                             throw std::runtime_error("Invalid pose transform");
                 key.frame = static_cast<int>(std::lround(local*1000.0/scene.fps));
-                storePoseKey(clip, key);
+                storePoseKey(clip, key, false);
                 redraw = true;
             } else if (command == "inspect_camera") {
                 if (!argument.empty() && scene.cameraNode(argument) < 0)
@@ -3071,7 +2756,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (!(input>>std::quoted(name)>>std::quoted(material)) || material.empty()) throw std::runtime_error("Expected a clip and material");
                 createClip(name,material);
             } else if (command == "open_clip") {
-                if (!scene.sequence.materialClips.count(argument) && !scene.clips.count(argument) && !scene.sequence.takes.count(argument)) throw std::runtime_error("Unknown clip");
+                if (!scene.hasClip(argument)) throw std::runtime_error("Unknown clip");
                 openSource(clipSource(argument,selected));
             } else if (command == "close_clip") {
                 closeClip();
@@ -3302,7 +2987,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 redraw = true;
             } else if (command == "rotate_node") {
                 auto before = scene.objects;
-                rotateSceneNode(scene, argument);
+                std::istringstream input(argument);
+                input.imbue(std::locale::classic());
+                std::string name;
+                char axis;
+                float degrees;
+                if (!(input >> std::quoted(name) >> axis >> degrees) ||
+                    axis < 'x' || axis > 'z' || !std::isfinite(degrees))
+                    throw std::runtime_error("Expected a node name, x/y/z axis and finite degrees");
+                transformNode(scene, name, 'r', axis, degrees, false);
                 history.record(std::move(before));
                 redraw = true;
             } else if (command == "assign_shader") {
@@ -3368,6 +3061,39 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         auto pixelX = [&](float x) { return static_cast<int>(x * width / std::max(1, logicalWidth)); };
         auto pixelY = [&](float y) {
             return height - 1 - static_cast<int>(y * height / std::max(1, logicalHeight));
+        };
+        auto pickViewport = [&](int x, int y, bool extend) {
+            renderer.draw(frame, view, meshEdit && selected >= 0 ? RenderPass::vertexDepth : RenderPass::objectIds, nav);
+            if (meshEdit && selected >= 0) {
+                const auto world = scene.worldPoses(frame);
+                const auto camera = previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height);
+                const auto clip = compose(camera.projection, compose(camera.view, world[selected]));
+                const auto point = pickMeshPoint(scene.objects[selected], clip, view, x, y,
+                    static_cast<float>(width) / std::max(1, logicalWidth),
+                    static_cast<float>(height) / std::max(1, logicalHeight));
+                if (!extend) meshSelection.clear();
+                if (point && !meshSelection.insert(*point).second) meshSelection.erase(*point);
+                redraw = true;
+                return;
+            }
+            const int picked = Renderer::readObjectId(x, y);
+            if (picked < 0 || picked >= static_cast<int>(scene.objects.size())) {
+                selectNode(-1, false, extend);
+            } else {
+                int next = picked;
+                if (extend || picked != selected || groupSelected) {
+                    for (int parent = scene.objects[next].parent; parent >= 0;
+                         parent = scene.objects[next].parent) {
+                        if (extend && (next == selected || secondaryNode(next) != secondarySelection.end()))
+                            break;
+                        if (!extend && groupSelected && parent == selected) break;
+                        next = parent;
+                    }
+                }
+                selectNode(next, next != picked, extend);
+            }
+            status.clear();
+            redraw = true;
         };
         auto addFbx = [&](const fs::path& source, int parent) {
             fs::path assets;
@@ -3533,6 +3259,68 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             do {
                 expireWheelGesture();
 #ifdef __ANDROID__
+                if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                    fingers = {};
+                    penDown = false;
+                }
+                if (event.type == SDL_EVENT_PEN_DOWN) penDown = true;
+                if (event.type == SDL_EVENT_PEN_UP) penDown = false;
+                const auto acceptsFinger = [&](int x, int y) {
+                    return showPenTools() && !toolPress && !penDown && y >= bar &&
+                           !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) &&
+                           !navigationToolbar(width, height).pick(x, y, penTool);
+                };
+                // SDL also sends mouse events for the first finger. Keep those
+                // for widgets and editing tools, but let viewport taps wait for lift.
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.which == SDL_TOUCH_MOUSEID &&
+                    (fingers.captured() || (fingers.empty() && acceptsFinger(pixelX(event.button.x), pixelY(event.button.y)))))
+                    continue;
+                if (fingers.captured() &&
+                    ((event.type == SDL_EVENT_MOUSE_MOTION && event.motion.which == SDL_TOUCH_MOUSEID) ||
+                     (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.which == SDL_TOUCH_MOUSEID)))
+                    continue;
+                if (event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
+                    event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
+                    const auto& finger = event.tfinger;
+                    if (finger.touchID == SDL_PEN_TOUCHID || finger.touchID == SDL_MOUSE_TOUCHID) continue;
+                    const ViewportGesture::Contact id{finger.touchID, finger.fingerID};
+                    const ViewportGesture::Point point{finger.x * width, finger.y * height};
+                    const int x = static_cast<int>(point.x), y = height - 1 - static_cast<int>(point.y);
+                    if (event.type == SDL_EVENT_FINGER_DOWN) {
+                        fingers.down(id, point, acceptsFinger(x, y));
+                    } else if (event.type == SDL_EVENT_FINGER_MOTION) {
+                        const float density = std::max(1.f, SDL_GetWindowDisplayScale(window));
+                        const auto motion = fingers.move(id, point, 8.f * density);
+                        if (motion && showPenTools() && !penDown) {
+                            const float dx = motion->to.x - motion->from.x;
+                            const float dy = motion->to.y - motion->from.y;
+                            if (!motion->orbit) {
+                                const float anchorX = 2 * motion->from.x / width - 1;
+                                const float anchorY = 1 - 2 * motion->from.y / height;
+                                navigate([&](Navigation& n) {
+                                    const float zoom = std::clamp(n.zoom * motion->scale, minPreviewZoom, maxPreviewZoom);
+                                    const float ratio = zoom / n.zoom;
+                                    n.x = anchorX + (n.x - anchorX)*ratio + 2*dx/width;
+                                    n.y = anchorY + (n.y - anchorY)*ratio - 2*dy/height;
+                                    n.zoom = zoom;
+                                    return true;
+                                }, true);
+                            } else if (penTool == NavigationTool::orbit && (dx || dy)) {
+                                dragView(true, dx / density, dy / density, 0, 0);
+                            }
+                        }
+                    } else {
+                        const bool captured = fingers.captured();
+                        if (fingers.up(id) && event.type == SDL_EVENT_FINGER_UP &&
+                            acceptsFinger(x, y) && penTool == NavigationTool::select) {
+                            clearStripSelection();
+                            clearKeyEditTarget();
+                            pickViewport(x, y, false);
+                        }
+                        if (captured && fingers.empty()) finishViewGesture();
+                    }
+                    continue;
+                }
                 if (toolPress && (!showPenTools() || event.type == SDL_EVENT_WINDOW_FOCUS_LOST)) {
                     finishViewGesture();
                     toolPress.reset();
@@ -3599,16 +3387,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     const int dx = x - std::exchange(toolPress->x, x);
                     const int dy = std::exchange(toolPress->y, y) - y;
                     if (toolPress->drag && (dx || dy)) {
-                        if (penTool == NavigationTool::zoom) {
-                            navigate([&](Navigation& n) {
-                                n = zoomedPreview(n, -12.f * dy / view.height);
-                                return true;
-                            }, true);
-                        } else {
-                            const float scale = std::max(1.f, SDL_GetWindowDisplayScale(window));
-                            dragView(penTool == NavigationTool::orbit, dx / scale, dy / scale,
-                                     2.f * dx / view.width, 2.f * dy / view.height);
-                        }
+                        const float scale = std::max(1.f, SDL_GetWindowDisplayScale(window));
+                        dragView(true, dx / scale, dy / scale, 0, 0);
                     }
                     continue;
                 }
@@ -3621,7 +3401,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     (event.key.mod & SDL_KMOD_ALT) &&
                     !(event.key.mod & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
                     const auto key = event.key.key;
-                    if (key >= SDLK_1 && key <= SDLK_4) {
+                    if (key >= SDLK_1 && key <= SDLK_2) {
                         penTool = static_cast<NavigationTool>(key - SDLK_1);
                         redraw = true;
                         continue;
@@ -3629,19 +3409,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     const int dx = (key == SDLK_RIGHT) - (key == SDLK_LEFT);
                     const int dy = (key == SDLK_DOWN) - (key == SDLK_UP);
                     if ((dx || dy) && penTool != NavigationTool::select) {
-                        if (penTool == NavigationTool::zoom) {
-                            if (dy) pageZoom(dy < 0 ? SDLK_PAGEUP : SDLK_PAGEDOWN, SDL_KMOD_NONE, false);
-                        } else {
-                            dragView(penTool == NavigationTool::orbit, 16.f*dx, 16.f*dy, .05f*dx, .05f*dy);
-                            finishViewGesture();
-                        }
+                        dragView(true, 16.f*dx, 16.f*dy, 0, 0);
+                        finishViewGesture();
                         continue;
                     }
                 }
                 if (showPenTools() && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                     event.button.button == SDL_BUTTON_LEFT && !toolPress) {
                     const int x = pixelX(event.button.x), y = pixelY(event.button.y);
-                    const auto tool = bitgui::NavigationToolbar(width, height, SDL_GetWindowDisplayScale(window)).pick(x, y);
+                    const auto tool = navigationToolbar(width, height).pick(x, y, penTool);
                     if (tool || (penTool != NavigationTool::select && y >= bar && !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)))) {
                         finishViewGesture();
                         if (tool) penTool = *tool;
@@ -3673,7 +3449,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
                 switch (event.type) {
                 case SDL_EVENT_QUIT:
-                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: switchDocument({}); break;
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                    switchDocument({}, !options.disableSaveWarning);
+                    break;
                 case SDL_EVENT_WINDOW_MOVED:
                 case SDL_EVENT_WINDOW_RESTORED:
                 case SDL_EVENT_WINDOW_RESIZED:
@@ -4000,11 +3778,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             if (ch) { text.insert(caret++,1,ch); redraw=true; break; }
                         }
                         if (inlineEdit->target != EditTarget::name && inlineEdit->target != EditTarget::clipName) {
-                            char digit = '\0';
-                            if (key >= SDLK_0 && key <= SDLK_9) digit = static_cast<char>(key);
-                            if (key == SDLK_KP_0) digit = '0';
-                            if (key >= SDLK_KP_1 && key <= SDLK_KP_9)
-                                digit = static_cast<char>('1' + key - SDLK_KP_1);
+                            char digit = keyDigit(key);
                             if (key == SDLK_MINUS || key == SDLK_KP_MINUS) digit = '-';
                             if (inlineEdit->target == EditTarget::materialValue || inlineEdit->target == EditTarget::uv) {
                                 if (key == SDLK_UP || key == SDLK_DOWN) {
@@ -4233,14 +4007,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 auto recorded = std::make_shared<RecordedClip>();
                                 for (const auto& [node, track] : take->tracks) {
                                     const auto& o = scene.objects[node];
-                                    recorded->tracks.emplace(o.sidecarName.empty() ? o.name : o.sidecarName, track);
+                                    recorded->tracks.emplace(o.bindingName(), track);
                                 }
                                 recorded->drivers = take->materials;
                                 auto before = scene.sequence;
                                 std::string name;
                                 for (int i=1;;++i) {
                                     name="Take_"+std::to_string(i);
-                                    if (!scene.sequence.takes.count(name) && !scene.clips.count(name) && !scene.sequence.materialClips.count(name)) break;
+                                    if (!scene.hasClip(name)) break;
                                 }
                                 const auto firstActor=static_cast<int>(take->tracks.front().first);
                                 scene.sequence.takes.emplace(name,recorded);
@@ -4501,11 +4275,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                     }
                                 }
                             } else {
-                                char digit = '\0';
-                                if (key >= SDLK_0 && key <= SDLK_9) digit = static_cast<char>(key);
-                                if (key == SDLK_KP_0) digit = '0';
-                                if (key >= SDLK_KP_1 && key <= SDLK_KP_9)
-                                    digit = static_cast<char>('1' + key - SDLK_KP_1);
+                                char digit = keyDigit(key);
                                 if (digit && rotationAngle.size() < 24) rotationAngle += digit;
                                 else if ((key == SDLK_MINUS || key == SDLK_KP_MINUS) && !event.key.repeat) {
                                     if (!rotationAngle.empty() && rotationAngle.front() == '-')
@@ -4766,7 +4536,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     clearKeyEditTarget();
                     if (width < 1 || height < 1) break;
                     if (interactive && !(interactivePause && transformMode)) {
-                        if (mouseCamera && beginViewportDrag(event.button.button)) break;
+                        if (options.mouseCamera && beginViewportDrag(event.button.button)) break;
                         if (run && (event.button.button == SDL_BUTTON_LEFT ||
                                     (event.button.button == SDL_BUTTON_RIGHT && run->physicsEngine()))) {
                             const auto& targetView = view;
@@ -4783,9 +4553,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 } else {
                                     renderer.draw(frame, targetView, RenderPass::objectIds, nav, -1, 0, false, nullptr, 0,
                                                   &run->localOffsets, {}, nullptr, nullptr, false, run->skinOverride());
-                                    unsigned char rgb[4]{};
-                                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgb);
-                                    const int picked = (rgb[0] | rgb[1] << 8 | rgb[2] << 16) - 1;
+                                    const int picked = Renderer::readObjectId(x, y);
                                     if (interactivePause) {
                                         if (picked >= 0 && run->canRepose(static_cast<size_t>(picked)))
                                             selectNode(picked, false, false);
@@ -4998,39 +4766,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     } else if (x >= view.x && x < view.x + view.width &&
                                y >= view.y && y < view.y + view.height) {
                         if (beginViewportDrag(event.button.button)) break;
-                        renderer.draw(frame, view, meshEdit && selected >= 0 ? RenderPass::vertexDepth : RenderPass::objectIds, nav);
-                        if (meshEdit && selected >= 0) {
-                            const auto world = scene.worldPoses(frame);
-                            const auto camera = previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height);
-                            const auto clip = compose(camera.projection, compose(camera.view, world[selected]));
-                            const auto point = pickMeshPoint(scene.objects[selected], clip, view, x, y,
-                                static_cast<float>(width) / std::max(1, logicalWidth),
-                                static_cast<float>(height) / std::max(1, logicalHeight));
-                            if (!extend) meshSelection.clear();
-                            if (point && !meshSelection.insert(*point).second) meshSelection.erase(*point);
-                            redraw = true;
-                            break;
-                        }
-                        unsigned char rgb[4]{};
-                        glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgb);
-                        const int picked = (rgb[0] | rgb[1] << 8 | rgb[2] << 16) - 1;
-                        if (picked < 0 || picked >= static_cast<int>(scene.objects.size())) {
-                            selectNode(-1, false, extend);
-                        } else {
-                            int next = picked;
-                            if (extend || picked != selected || groupSelected) {
-                                for (int parent = scene.objects[next].parent; parent >= 0;
-                                     parent = scene.objects[next].parent) {
-                                    if (extend && (next == selected || secondaryNode(next) != secondarySelection.end()))
-                                        break;
-                                    if (!extend && groupSelected && parent == selected) break;
-                                    next = parent;
-                                }
-                            }
-                            selectNode(next, next != picked, extend);
-                        }
-                        status.clear();
-                        redraw = true;
+                        pickViewport(x, y, extend);
                     }
                     break;
                 }
@@ -5320,7 +5056,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         redraw = true;
                         break;
                     }
-                    if ((interactive && !mouseCamera) || renderView || y < bar || x < view.x || x >= view.x + view.width ||
+                    if ((interactive && !options.mouseCamera) || renderView || y < bar || x < view.x || x >= view.x + view.width ||
                         y < view.y || y >= view.y + view.height) break;
                     const float cursorX = 2.0f * (x - view.x) / view.width - 1;
                     const float cursorY = 2.0f * (y - view.y) / view.height - 1;
@@ -5565,7 +5301,7 @@ int main(int argc, char** argv) {
                 must(SDL_ShowWindow(window.handle));
                 renderer->scene.settings.captureWindow(window.handle);
                 if (!document.untitled) workspaceRoot = path.parent_path();
-                document = preview(window.handle, *renderer, path, document.untitled, control, replacement, config.physicsEngine, videoExport, startInteractive, cmd.mouseCamera, overlayFonts, workspaceRoot);
+                document = preview(window.handle, *renderer, path, document.untitled, control, replacement, config.physicsEngine, videoExport, startInteractive, cmd, overlayFonts, workspaceRoot);
             } catch (const std::exception& error) {
                 if (controlled || startInteractive) throw;
                 must(SDL_ShowWindow(window.handle));

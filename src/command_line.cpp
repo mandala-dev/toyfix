@@ -13,6 +13,7 @@ CommandLine parseCommandLine(int argc, char** argv) {
         ("i,interactive", "Start the project in Interactive mode without recording")
         ("mouse-camera", "Enable Interactive mouse pan, orbit and zoom (default)")
         ("no-mouse-camera", "Disable Interactive mouse pan, orbit and zoom")
+        ("disable-save-warning", "Discard unsaved changes without prompting when closing the window")
         ("info", "Print render dimensions, frame rate and frame count")
         ("raw", "Write rendered RGB frames to standard output")
         ("live-id", "Use this live control window ID", cxxopts::value<std::string>(), "ID")
@@ -28,6 +29,7 @@ CommandLine parseCommandLine(int argc, char** argv) {
         throw std::invalid_argument("Specify at most one project");
     if (args.count("scene")) cmd.scene = std::filesystem::absolute(std::filesystem::u8path(args["scene"].as<std::string>()));
     if (args.count("live-id")) cmd.liveId = args["live-id"].as<std::string>();
+    cmd.disableSaveWarning = args["disable-save-warning"].as<bool>();
     cmd.info = args["info"].as<bool>();
     cmd.raw = args["raw"].as<bool>();
     cmd.interactive = args["interactive"].as<bool>();

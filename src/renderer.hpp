@@ -37,6 +37,7 @@ class Renderer {
     std::unordered_map<fs::path, GLuint> textures;
     std::unique_ptr<ShaderEffect> postprocess;
 
+    void setObjectId(GLint uniform, size_t node) const;
     void setLights(const std::vector<Matrix>& poses, const Matrix& view) const;
     void drawFocusSphere(const ViewFocus& focus, const Camera& camera, Viewport view) const;
     void drawMeshOverlay(const Object& object, const MeshSelection& selection,
@@ -48,6 +49,7 @@ public:
     Multisampling msaa;
     Scene scene;
 
+    static int readObjectId(int x, int y);
     void setPostprocess(const fs::path& path);
     int lightLimit() const { return supportedLights; }
     explicit Renderer(Scene loaded);

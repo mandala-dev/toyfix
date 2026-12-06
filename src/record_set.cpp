@@ -30,19 +30,19 @@ RecordCandidates recordCandidates(const Scene& scene, const fs::path& path, cons
     auto add=[&](const std::string& name,const std::string& reason) {
         auto node=std::find_if(scene.objects.begin(),scene.objects.end(),[&](const Object& o){return o.matchesSidecarName(name);});
         if (node!=scene.objects.end() && !node->skin && node->animation.empty() && node->poses.size()<=1)
-            result.reasons.emplace(node->sidecarName.empty()?node->name:node->sidecarName,reason);
+            result.reasons.emplace(node->bindingName(),reason);
     };
     for (const auto& [node,body]:spec.physics)
         if (body.body!="static") add(node,body.body+" body");
     if (!spec.physics.empty()) {
         for (const auto& binding : spec.lookAt) add(binding.first, "tracks a target");
-    }
-    if (!spec.physics.empty())
         for (const auto& [clip,targets]:spec.playTargets())
             for (const auto& node:targets) add(node,"plays "+clip);
-    if(scene.language!=ProjectLanguage::legacy && !spec.physics.empty())
-        for(const auto& [name,clip]:scene.clips)
-            if(!clip.owner.empty()) add(clip.owner,"owns "+name);
+        if (scene.language != ProjectLanguage::legacy) {
+            for (const auto& [name, clip] : scene.clips)
+                if (!clip.owner.empty()) add(clip.owner, "owns " + name);
+        }
+    }
     if (result.reasons.empty()) result.hint="No recordable rigid actors";
     return result;
 }

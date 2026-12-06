@@ -532,7 +532,7 @@ Scene::AnimationTracks Scene::animationTracks() const {
     AnimationTracks tracks;
     for (const auto& node : objects)
         if (!node.animation.empty())
-            tracks.emplace(node.sidecarName.empty() ? node.name : node.sidecarName, node.animation);
+            tracks.emplace(node.bindingName(), node.animation);
     return tracks;
 }
 

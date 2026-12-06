@@ -40,13 +40,14 @@ std::vector<ClipChoice> selectionClips(const Scene& scene, const fs::path& scene
                 choices.push_back({ClipKind::skin, node.skin->clips[i].name, index, i});
         }
     }
-    for (const auto& [name, take] : scene.sequence.takes) {
+    for (const auto& entry : scene.sequence.takes) {
+        const auto& take = entry.second;
         const bool matches = std::any_of(nodes.begin(), nodes.end(), [&](int index) {
             const auto& node = scene.objects.at(index);
             return take->tracks.count(node.name) || take->tracks.count(node.sidecarName) ||
                    take->drivers.count(node.material);
         });
-        if (nodes.empty() || matches) choices.push_back({ClipKind::take, name, -1});
+        if (nodes.empty() || matches) choices.push_back({ClipKind::take, entry.first, -1});
     }
     return choices;
 }

@@ -59,7 +59,7 @@ public:
     std::vector<Matrix> localOffsets;
     MaterialFrames materialFrames;
 
-    InteractiveRun(const Renderer& renderer, fs::path scenePath, int frame, std::optional<PhysicsEngine> engineOverride, bool record, ProjectScript* script=nullptr);
+    InteractiveRun(const Renderer& renderer, fs::path scenePath, const InteractiveSpec& spec, int frame, std::optional<PhysicsEngine> engineOverride, bool record, ProjectScript* script=nullptr);
     void cycleChannel(const std::string& name, int direction);
     const std::string& currentLook(const std::string& name) const;
     void playScriptClip(const Scene& scene,size_t target,const std::string& name) { fire(bindClip(scene,name,target)); }

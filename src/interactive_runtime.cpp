@@ -34,11 +34,9 @@ void InteractiveRun::fire(const Action& action) {
     }
 }
 
-InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, int frame,
+InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, const InteractiveSpec& spec, int frame,
                                std::optional<PhysicsEngine> engineOverride, bool record, ProjectScript* script)
     : script(script), looks(renderer.scene.objects.size()), localOffsets(looks.size(), identityMatrix) {
-    auto interactionPath = scenePath;
-    const auto spec = script ? script->spec : InteractiveSpec::load(interactionPath += ".inter");
     auto findNode = [&](const std::string& name, bool requireMesh) {
         const auto& objects = renderer.scene.objects;
         const auto it = std::find_if(objects.begin(), objects.end(),
@@ -239,8 +237,6 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, int
         fixedClipClock = true;
         script->event({"start"},*this,frame);
     } else ragdoll = InteractiveRagdoll::load(renderer.scene, scenePath, spec.physics, physics ? physics->bulletWorld() : nullptr, recordRig);
-    if (ragdoll && activeEngine != PhysicsEngine::bullet3)
-        throw std::runtime_error("Ragdoll scenes require Bullet3");
 }
 
 InteractiveRun::Action InteractiveRun::bindClip(const Scene& scene,const std::string& name,size_t target) const {
@@ -443,7 +439,7 @@ int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& pat
                      std::optional<PhysicsEngine> engine, const std::string& name, int triggerFrame) {
     const auto& scene = renderer.scene;
     const auto spec = InteractiveSpec::load(fs::path(path) += ".inter");
-    InteractiveRun simulation(renderer, path, 0, engine, false);
+    InteractiveRun simulation(renderer, path, spec, 0, engine, false);
     if (!simulation.hasRagdoll()) throw std::runtime_error("The scene needs a ragdoll binding");
     const auto rig = std::find_if(movie.objects.begin(), movie.objects.end(), [&](const Object& o) {
         return o.matchesSidecarName(simulation.ragdollNodeName());
@@ -464,7 +460,7 @@ int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& pat
     std::vector<std::pair<size_t,std::vector<Matrix>*>> actors;
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         const auto& o = scene.objects[i];
-        const auto& id = o.sidecarName.empty() ? o.name : o.sidecarName;
+        const auto& id = o.bindingName();
         auto binding = spec.physics.find(id);
         if (binding != spec.physics.end() && binding->second.body != "static") {
             auto& track = take->tracks[id];

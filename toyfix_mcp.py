@@ -32,6 +32,7 @@ TEXT = {"type": "string", "minLength": 1}
 OPTIONAL_TEXT = {"type": ["string", "null"]}
 NUMBER = {"type": "number"}
 FRAME = {"type": "integer"}
+VECTOR3 = {"type": "array", "items": NUMBER, "minItems": 3, "maxItems": 3}
 MATERIAL_VALUE = {"type": "array", "items": NUMBER, "minItems": 1, "maxItems": 4}
 TOOLS = {
     entry["name"]: entry for entry in (
@@ -62,7 +63,7 @@ TOOLS = {
         tool("select_mesh", "Select a scene node by its exact name, or pass null to clear selection.", {"name": OPTIONAL_TEXT}),
         tool("add_primitive", "Create and select a primitive at the active node origin, or at the world origin with no selection. Dimensions are local X/Y/Z extents. Plane and Disc use X/Z.",
              {"kind": {"type": "string", "enum": ["Plane", "Box", "Cylinder", "Torus", "Disc"]},
-              "dimensions": {"type": "array", "items": NUMBER, "minItems": 3, "maxItems": 3}}),
+              "dimensions": VECTOR3}),
         tool("add_rectangle", "Add a UV-mapped rectangle with a world-space center, facing the camera orientation at the current frame. Selects the new mesh in the live scene.",
              {"name": TEXT, "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
               "width": {"type": "number", "exclusiveMinimum": 0},
@@ -103,7 +104,7 @@ TOOLS = {
         tool("remove_material_key", "Remove a keyed property in the open material clip at a zero-based local frame. Pass null for all properties at that frame.",
              {"material": TEXT, "property": OPTIONAL_TEXT, "frame": FRAME}),
         tool("bake_ragdoll_take", "Simulate the open ragdoll scene at its configured physics speed. Place synchronized skin and moving collider tracks over the timeline. Returns the absolute breakaway frame. Save explicitly.", {"name": TEXT, "trigger_frame": FRAME}),
-        tool("key_clip_pose", "Insert or replace a linear key in a named pose clip at a zero-based local frame. Translation and XYZ Euler degrees are relative to the authored node pose.", {"clip": TEXT, "frame": FRAME, **{k: {"type":"array","items":NUMBER,"minItems":3,"maxItems":3} for k in ("translate","rotate","scale")}}),
+        tool("key_clip_pose", "Insert or replace a linear key in a named pose clip at a zero-based local frame. Translation and XYZ Euler degrees are relative to the authored node pose.", {"clip": TEXT, "frame": FRAME, "translate": VECTOR3, "rotate": VECTOR3, "scale": VECTOR3}),
         tool("inspect_camera", "View the scene through a named camera. Pass null to return to viewport navigation.", {"name": OPTIONAL_TEXT}),
         tool("add_camera", "Create a scene camera from the current viewport view and select it.",
              {"name": TEXT}),
@@ -270,18 +271,16 @@ class ToyFix:
             return self.request(name, " ".join([mode, *(quoted_token(n) for n in args.get("nodes", []))]))
         if name == "eval_project":
             return self.request(name,args["source"])
-        if name in ("inspect_rules","get_record_set"):
+        if name in {"inspect_rules", "get_record_set", "close_clip", "reset_view", "save_scene"}:
             return self.request(name)
         if name == "get_state":
             return self.request(name) if self.target() else {"running": False}
         if name == "open_scene":
             return self.open(local_path(args["path"], ".toyfix", must_exist=True))
-        if name in ("create_clip", "open_clip"):
-            return self.request(name, args["name"])
+        if name in {"create_clip", "open_clip", "create_material", "inspect_camera", "focus_view", "select_mesh", "remove_mesh"}:
+            return self.request(name, args["name"] or "")
         if name == "create_material_clip":
             return self.request(name, f'{quoted_token(args["name"])} {quoted_token(args["material"])}')
-        if name == "close_clip":
-            return self.request(name)
         if name == "place_clip":
             return self.request(name, f'{quoted_token(args["clip"])} {quoted_token(args["node"] or "")} {args["frame"]}')
         if name == "move_clip":
@@ -343,9 +342,8 @@ class ToyFix:
             return self.request(name, f'{quoted_token(args["name"])} {args["axis"]} {args["degrees"]}')
         if name == "assign_shader":
             return self.request(name, str(local_path(args["path"], ".shader", must_exist=True)) if args["path"] else "")
-        if name in {"create_material", "add_camera"}:
-            value = args["name"]
-            return self.request(name, quoted_token(value) if name == "add_camera" else value)
+        if name == "add_camera":
+            return self.request(name, quoted_token(args["name"]))
         if name == "duplicate_material":
             return self.request(name, " ".join(quoted_token(args[key]) for key in ("name", "new_name")))
         if name == "assign_material":
@@ -377,8 +375,6 @@ class ToyFix:
                                       f'{quoted_token(args["property"] or "")}')
         if name == "bake_ragdoll_take":
             return self.request(name, f'{quoted_token(args["name"])} {args["trigger_frame"]}')
-        if name == "inspect_camera":
-            return self.request(name, args["name"] or "")
         if name == "key_clip_pose":
             values = [str(v) for key in ("translate", "rotate", "scale") for v in args[key]]
             return self.request(name, " ".join([quoted_token(args["clip"]), str(args["frame"]), *values]))
@@ -390,20 +386,14 @@ class ToyFix:
                 "spot_degrees", "area_width", "area_height",
             ))
             return self.request(name, f'{quoted_token(args["name"])} {args["kind"]} {numbers}')
-        if name == "focus_view":
-            return self.request(name, args["name"] or "")
         if name == "orbit_view":
             return self.request(name, f'{args["yaw"]} {args["pitch"]}')
-        if name in {"reset_view", "save_scene"}:
-            return self.request(name)
         if name == "set_view":
             return self.request(name, f'{args["x"]} {args["y"]} {args["zoom"]}')
         if name == "set_playing":
             return self.request(name, json.dumps(args["playing"]))
         if name == "set_frame":
             return self.request(name, str(args["frame"]))
-        if name in {"select_mesh", "remove_mesh"}:
-            return self.request(name, args["name"] or "")
         state = self.request("get_state")
         output = local_path(args["output"], ".mp4")
         encoded = subprocess.run(

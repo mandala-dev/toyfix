@@ -34,7 +34,7 @@ void Scene::validateSequence() const {
     };
     for (const auto &o : objects)
         if (!o.animation.empty())
-            reserve(o.sidecarName.empty() ? o.name : o.sidecarName,
+            reserve(o.bindingName(),
                     {o.animation.front().frame, o.animation.back().frame}, 7);
     std::map<std::pair<std::string,std::string>, std::vector<std::pair<RenderRange,std::string>>> materialSpans;
     auto reserveValues = [&](const std::string& material, const MaterialKeys& keys, RenderRange range, const std::string& clip) {
@@ -81,7 +81,7 @@ Matrix Scene::sequencePose(const Object &node, int frame) const {
         if (sequence.materialClips.count(clip.clip)) return result;
         if (clip.node.empty()) {
             const auto& tracks = sequence.takes.at(clip.clip)->tracks;
-            auto it = tracks.find(node.sidecarName.empty() ? node.name : node.sidecarName);
+            auto it = tracks.find(node.bindingName());
             if (it != tracks.end()) return it->second[std::min<size_t>(frame, it->second.size()-1)];
         } else if (node.matchesSidecarName(clip.node)) {
             const auto& source = clips.at(clip.clip);
@@ -103,7 +103,7 @@ Matrix Scene::sequencePose(const Object &node, int frame) const {
         unsigned channels = 7;
         if (p.node.empty()) {
             const auto &tracks = sequence.takes.at(p.clip)->tracks;
-            auto track = tracks.find(node.sidecarName.empty() ? node.name : node.sidecarName);
+            auto track = tracks.find(node.bindingName());
             if (track == tracks.end())
                 continue;
             pose = track->second[std::min<size_t>(frame - p.start, track->second.size() - 1)];

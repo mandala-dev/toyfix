@@ -119,6 +119,7 @@ struct Object {
 
     // Preserve name-based bindings in external animation and interaction files.
     std::string sidecarName;
+    const std::string& bindingName() const { return sidecarName.empty() ? name : sidecarName; }
     bool matchesSidecarName(const std::string& key) const {
         return name == key || sidecarName == key;
     }
@@ -217,6 +218,9 @@ struct Scene {
     Sequence sequence;
     RecordSet recordSet;
     std::string inspectionCamera; // Editor only. Empty selects free viewport navigation.
+    bool hasClip(const std::string& name) const {
+        return clips.count(name) || sequence.takes.count(name) || sequence.materialClips.count(name);
+    }
     int cameraNode(const std::string& name) const;
     int inspectionCameraNode() const { return cameraNode(inspectionCamera); }
     std::string inspectionCameraLabel() const;

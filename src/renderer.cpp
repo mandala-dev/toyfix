@@ -448,6 +448,19 @@ void Renderer::flushHud(bitgui::Canvas& canvas, int width, int height) {
 }
 
 
+void Renderer::setObjectId(GLint uniform, size_t node) const {
+    // Zero is the background. Store node + 1 in RGB, low byte first.
+    const auto id = node + 1;
+    gl.setVec4(uniform, (id & 255) / 255.f, ((id >> 8) & 255) / 255.f,
+               ((id >> 16) & 255) / 255.f, 1);
+}
+
+int Renderer::readObjectId(int x, int y) {
+    unsigned char rgba[4]{};
+    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    return (rgba[0] | rgba[1] << 8 | rgba[2] << 16) - 1;
+}
+
 void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const Camera& camera, Viewport view, bool picking,
                     int selected, const std::vector<std::pair<int, bool>>* secondary) const {
     gl.use(flat);
@@ -529,9 +542,7 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
         }
         flatTransform.set(gl, identityMatrix.data(), identityMatrix.data());
         if (picking) {
-            const auto id = i + 1;
-            gl.setVec4(flatColor, (id & 255)/255.0f, ((id >> 8)&255)/255.0f,
-                       ((id >> 16)&255)/255.0f, 1);
+            setObjectId(flatColor, i);
         } else if (selected == static_cast<int>(i) || (secondary &&
                        std::any_of(secondary->begin(), secondary->end(),
                            [i](const auto& entry) { return entry.first == static_cast<int>(i); }))) {
@@ -655,11 +666,9 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
             effect = nullptr;
         }
         if (picking && effect) {
-            const auto id = i + 1;
             gl.use(flat);
             flatTransform.set(gl, modelView.data(), camera.projection.data());
-            gl.setVec4(flatColor, (id & 255) / 255.0f, ((id >> 8) & 255) / 255.0f,
-                       ((id >> 16) & 255) / 255.0f, 1);
+            setObjectId(flatColor, i);
         } else if (effect) {
             effect->bindImage(look || drivenFrame ? runFrame : frame, modelView, camera.projection, &properties);
         } else {
@@ -675,8 +684,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
             if (!effect) {
                 const auto base = properties.find("baseColor");
                 if (picking) {
-                    const auto id=i+1;
-                    gl.setVec4(phongColor,(id&255)/255.f,((id>>8)&255)/255.f,((id>>16)&255)/255.f,1);
+                    setObjectId(phongColor, i);
                 } else if (base != properties.end()) {
                     const auto& c = base->second.values;
                     gl.setVec4(phongColor, c[0], c[1], c[2], 1);

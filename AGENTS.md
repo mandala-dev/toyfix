@@ -153,6 +153,8 @@ ambiguous control, revise or remove the earlier behavior and try the scene again
   window close first. If you cannot release the executable lock, report the
   blocker. Never build in an alternate directory, redirect the build output,
   or create a second executable as a workaround.
+- Launch development check windows with `--disable-save-warning` so they can be
+  closed normally after the check. Omit it when testing the unsaved-changes prompt.
 - Verify changes through their normal entry points. For live edits, use an actual
   ToyFix window connected through MCP. For rendering changes, inspect the
   viewport or decoded frames as appropriate. Check exported output when a change

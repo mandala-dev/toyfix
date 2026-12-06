@@ -31,6 +31,7 @@ else()
 endif()
 target_sources(toyfix PRIVATE
     src/main.cpp
+    src/viewport_edit.cpp
     src/command_line.cpp
     src/primitive.cpp
     src/preview_state.cpp
@@ -73,28 +74,18 @@ target_compile_definitions(toyfix PRIVATE TOYFIX_WITH_SCHEME)
 foreach(preset IN ITEMS ochre.mat slate.mat scanlines.mat scanlines.shader)
     configure_file("materials/${preset}" "materials/${preset}" COPYONLY)
 endforeach()
-foreach(scene_file IN ITEMS empty.toyfix studio-stool.toyfix studio-stool.toyfix.mat zombie.toyfix zombie.toyfix.mat zombie.toyfix.images zombie.toyfix.inter zombie.toyfix.animation.yaml)
-    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/${scene_file}"
-        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/${scene_file}")
+foreach(template IN ITEMS
+        empty.toyfix studio-stool.toyfix studio-stool.toyfix.mat
+        zombie.toyfix zombie.toyfix.mat zombie.toyfix.images zombie.toyfix.inter zombie.toyfix.animation.yaml
+        startup-chair.toyfix startup-chair.toyfix.shaders startup-chair.toyfix.inter startup-chair.toyfix.animation.yaml
+        looks/tv-noise.shader crt-test-card.shader crt-signal.shader)
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/${template}"
+        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/${template}")
 endforeach()
-file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/startup-chair.toyfix"
-    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/startup-chair.toyfix")
 configure_file(examples/textures/ragdoll-zombie.ppm templates/textures/ragdoll-zombie.ppm COPYONLY)
 configure_file(examples/textures/peeling-paint.ppm templates/textures/peeling-paint.ppm COPYONLY)
 configure_file(examples/textures/peeling-paint.ppm textures/peeling-paint.ppm COPYONLY)
 configure_file(examples/textures/zombie-diffuse.ppm textures/zombie-diffuse.ppm COPYONLY)
-foreach(sidecar IN ITEMS shaders inter)
-    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/startup-chair.toyfix.${sidecar}"
-        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/startup-chair.toyfix.${sidecar}")
-endforeach()
-file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/looks/tv-noise.shader"
-    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/looks/tv-noise.shader")
-file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/startup-chair.toyfix.animation.yaml"
-    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/startup-chair.toyfix.animation.yaml")
-foreach(look IN ITEMS crt-test-card.shader crt-signal.shader)
-    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/templates/${look}"
-        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/${look}")
-endforeach()
 file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/render_video.py"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/render_video.py")
 foreach(guide IN ITEMS index.html physics-and-rendering.html)
