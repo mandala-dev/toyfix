@@ -1,0 +1,45 @@
+version: 1
+physics_engine: bullet3
+inputs:
+  admit: Space
+state:
+  waiting: 0
+  delivered: 0
+rules:
+  start_belt:
+    when: start
+    do: velocity Parcel 2 0 0; hud INBOUND
+  arrival:
+    when: entered Parcel Infeed
+    do: velocity Parcel 0 0 0; set waiting 1; hud SPACE TO ADMIT
+  admit_parcel:
+    when: pressed admit
+    if: waiting == 1
+    do: set waiting 0; play raise Barrier; after dispatch 650; hud OPENING
+  dispatch:
+    when: timer dispatch
+    do: velocity Parcel 2.8 0 0; hud OUTBOUND
+  delivery:
+    when: entered Parcel Outlet
+    do: velocity Parcel 0 0 0; add delivered 1; hud DELIVERED $delivered
+record_nodes:
+  Parcel: true
+  Barrier: true
+physics:
+  Conveyor:
+    body: static
+    box: 9 .28 1.6
+    friction: 0
+  Parcel:
+    body: dynamic
+    box: .62 .62 .62
+    friction: 0
+    restitution: 0
+  Infeed:
+    body: static
+    sensor: true
+    box: .18 .9 1.6
+  Outlet:
+    body: static
+    sensor: true
+    box: .18 .9 1.6

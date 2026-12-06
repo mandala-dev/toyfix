@@ -1,0 +1,5536 @@
+#ifdef __ANDROID__
+#include <bitgui/navigation_toolbar.hpp>
+#endif
+#include "app_control.hpp"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "linux_scene_picker.hpp"
+#endif
+#include "command_line.hpp"
+#ifdef _WIN32
+#include "windows_crash_report.hpp"
+#include "windows_scene_dialog.hpp"
+#endif
+#include "clip_library.hpp"
+#include <bitgui/color_picker.hpp>
+#include "record_set.hpp"
+#include "interactive_scene.hpp"
+#include "fbx_import.hpp"
+#include "scene_files.hpp"
+#include "scene_history.hpp"
+#include <bitgui/workspace_navigator.hpp>
+#include "node_names.hpp"
+#include <bitgui/numeric_hud_menu.hpp>
+#include "renderer.hpp"
+#include "viewport_camera.hpp"
+#include "video_export.hpp"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <GLES3/gl3.h>
+
+#include <bitgui/overlay_text.hpp>
+#include <bitgui/text_panel.hpp>
+#include "preview_state.hpp"
+#include "primitive.hpp"
+#include "timeline.hpp"
+#include "skin.hpp"
+#include "mesh_edit.hpp"
+#include "interactive_runtime.hpp"
+
+#include <algorithm>
+#ifdef TOYFIX_WITH_SCHEME
+#include "scheme_preview.hpp"
+#include "project_script.hpp"
+#include <bitgui/console.hpp>
+#include <bitgui/text_edit.hpp>
+#endif
+#include <chrono>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <cstddef>
+#include <exception>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <initializer_list>
+#include <string_view>
+#include <iterator>
+#include <utility>
+#include <locale>
+#include <limits>
+#include <sstream>
+#include <set>
+#include <stdexcept>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+namespace {
+constexpr SDL_MessageBoxColorScheme dialogColors{{
+    {19, 21, 25},     // background
+    {235, 239, 244},  // text
+    {107, 129, 143},  // button border
+    {43, 49, 58},     // button background
+    {51, 101, 117}    // selected button
+}};
+
+void showErrorBox(SDL_Window* window, const char* title, const char* message) {
+    const SDL_MessageBoxButtonData ok{
+        SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "OK"};
+    const SDL_MessageBoxData box{SDL_MESSAGEBOX_ERROR, window, title, message, 1, &ok, &dialogColors};
+    SDL_ShowMessageBox(&box, nullptr);
+}
+
+constexpr int scenePickerFallback = 6;
+constexpr int sceneDialog = 1;
+constexpr int shaderDialog = 2;
+constexpr int imageDialog = 5;
+constexpr int videoDialog = 3;
+
+constexpr int saveAsDialog = 4;
+
+void SDLCALL saveDialogResult(void* userdata, const char* const* files, int) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_USER;
+    event.user.code = *static_cast<const int*>(userdata);
+    event.user.data1 = files && files[0] ? SDL_strdup(files[0]) : nullptr;
+    if (!SDL_PushEvent(&event)) SDL_free(event.user.data1);
+}
+
+void SDLCALL dialogResult(void* userdata, const char* const* files, int) {
+    if (!files) {
+        SDL_Log("File dialog failed: %s", SDL_GetError());
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (*static_cast<const int*>(userdata) == sceneDialog) {
+            SDL_Event event{};
+            event.type = SDL_EVENT_USER;
+            event.user.code = scenePickerFallback;
+            SDL_PushEvent(&event);
+        }
+#endif
+        return;
+    }
+    if (!files[0]) return;
+    SDL_Event event{};
+    event.type = SDL_EVENT_USER;
+    event.user.code = *static_cast<const int*>(userdata);
+    event.user.data1 = SDL_strdup(files[0]);
+    if (!event.user.data1 || !SDL_PushEvent(&event)) SDL_free(event.user.data1);
+}
+
+void chooseFile(SDL_Window* window, bool shader, bool allowImport = true) {
+    static const SDL_DialogFileFilter scenes[] = {
+        {"ToyFix scenes and FBX", "toyfix;fbx"}, {"ToyFix scenes", "toyfix"}, {"FBX scenes", "fbx"}
+    };
+    static const SDL_DialogFileFilter shaders[] = {{"ToyFX fragment shaders", "shader"}};
+    // SDL's callback may run on a different thread.
+    static int sceneCode = sceneDialog, shaderCode = shaderDialog;
+#ifdef _WIN32
+    if (!shader) {
+        openWindowsSceneDialog(window, allowImport, dialogResult, &sceneCode);
+        return;
+    }
+#endif
+    SDL_ShowOpenFileDialog(dialogResult, shader ? &shaderCode : &sceneCode, window,
+                           shader ? shaders : scenes + (allowImport ? 0 : 1),
+                           !shader && allowImport ? 3 : 1, shader ? nullptr : SDL_GetBasePath(), false);
+}
+
+
+
+void must(bool condition) {
+    if (!condition) throw std::runtime_error(SDL_GetError());
+}
+
+class Window {
+public:
+    SDL_Window* handle = nullptr;
+    SDL_GLContext context = nullptr;
+
+    void open(int width = 960, int height = 600, bool exportVideo = false, bool startHidden = false) {
+        SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+        must(SDL_Init(SDL_INIT_VIDEO));
+        must(SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES));
+        must(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3));
+        must(SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0));
+        must(SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8));
+        must(SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8));
+        must(SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8));
+        must(SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8));
+        must(SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24));
+        if (!exportVideo) must(SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8));
+        SDL_WindowFlags flags = SDL_WINDOW_OPENGL;
+        if (!exportVideo) flags |= SDL_WINDOW_RESIZABLE;
+        if (exportVideo || startHidden) flags |= SDL_WINDOW_HIDDEN;
+        handle = SDL_CreateWindow("ToyFix", width, height, flags);
+        must(handle != nullptr);
+        context = SDL_GL_CreateContext(handle);
+        must(context != nullptr);
+        SDL_GL_SetSwapInterval(exportVideo ? 0 : 1);
+    }
+    ~Window() {
+        if (context) SDL_GL_DestroyContext(context);
+        if (handle) SDL_DestroyWindow(handle);
+        SDL_Quit();
+    }
+};
+
+Viewport fit(const Scene& scene, int width, int height, int bar) {
+    const int area = std::max(1, height - bar);
+    const double scale = std::min(static_cast<double>(width) / scene.width,
+                                  static_cast<double>(area) / scene.height);
+    const int w = std::max(1, static_cast<int>(scene.width * scale));
+    const int h = std::max(1, static_cast<int>(scene.height * scale));
+    return {(width - w) / 2, bar + (area - h) / 2, w, h};
+}
+
+
+namespace {
+// Private-use glyphs in helvR12.bdf.
+char32_t navigatorIcon(const Object& node) {
+    if (node.isCamera()) return U'\uE001';
+    if (node.light) {
+        switch (node.light->kind) {
+        case LightKind::point:       return U'\uE002';
+        case LightKind::directional: return U'\uE003';
+        case LightKind::spot:        return U'\uE004';
+        case LightKind::area:        return U'\uE005';
+        }
+    }
+    return node.batches.empty() ? U'\uE000' : U'\uE006';
+}
+}
+
+bitgui::TreeModel navigatorModel(const Scene& scene) {
+    return {scene.objects.size(), [&scene](size_t index) {
+        const auto& node = scene.objects[index];
+        return bitgui::TreeItem{node.name, node.parent, navigatorIcon(node)};
+    }};
+}
+
+constexpr bitgui::Color hudAccent{selectionOutlineCyan[0], selectionOutlineCyan[1], selectionOutlineCyan[2]};
+
+class OverlayFonts {
+    fs::path directory;
+    fs::path current;
+
+public:
+    std::shared_ptr<bitgui::Canvas> active, system;
+
+    bool hasFont() const { return !active->font().glyphs.empty(); }
+
+    OverlayFonts() {
+        if (const char* base = SDL_GetBasePath()) directory = fs::u8path(base) / "fonts";
+        try {
+            const auto preferred = directory / "helvR12.bdf";
+            system = std::make_shared<bitgui::Canvas>(bitgui::BdfFont::load(preferred));
+            active = system;
+            current = preferred;
+        } catch (const std::exception&) {
+            cycle();
+            if (!active) active = std::make_shared<bitgui::Canvas>(bitgui::BdfFont{});
+        }
+    }
+
+    std::string cycle() {
+        if (directory.empty()) return "No BDF fonts found";
+        std::error_code error;
+        std::vector<fs::path> choices;
+        for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
+            if (it->path().extension() == ".bdf") choices.push_back(it->path());
+        std::sort(choices.begin(), choices.end());
+        const auto next = std::upper_bound(choices.begin(), choices.end(), current);
+        std::rotate(choices.begin(), next, choices.end());
+        for (const auto& path : choices) {
+            try {
+                if (system && path == directory / "helvR12.bdf") {
+                    active = system;
+                } else {
+                    auto font = bitgui::BdfFont::load(path);
+                    if (system) {
+                        // ToyFix's navigator and save icons live in the system font.
+                        for (const auto& [code, glyph] : system->font().glyphs)
+                            if (code == 0x1f4be || (code >= 0xe000 && code <= 0xe006))
+                                font.glyphs.insert_or_assign(code, glyph);
+                    }
+                    active = std::make_shared<bitgui::Canvas>(std::move(font));
+                }
+                current = path;
+                return "Font: " + path.filename().u8string();
+            } catch (const std::exception& e) {
+                SDL_Log("Cannot load %s: %s", path.u8string().c_str(), e.what());
+            }
+        }
+        return "No usable BDF fonts found";
+    }
+};
+
+Object rectangleMesh(const Camera& camera, const std::string& argument) {
+    std::istringstream input(argument);
+    Object object;
+    std::array<float, 3> center;
+    float width, height;
+    if (!(input >> std::quoted(object.name) >> width >> height >> center[0] >> center[1] >> center[2]) ||
+        object.name.empty() || !(width > 0) || !(height > 0) ||
+        !std::isfinite(width) || !std::isfinite(height) ||
+        !std::all_of(center.begin(), center.end(), [](float value) { return std::isfinite(value); }))
+        throw std::runtime_error("Invalid rectangle dimensions or position");
+
+    Batch batch{};
+    batch.color = {0.8f, 0.8f, 0.8f};
+    const auto& view = camera.view;
+    constexpr std::array<std::array<float, 2>, 4> uv{{
+        {0, 0}, {1, 0}, {1, 1}, {0, 1}
+    }};
+    batch.faceSizes.push_back(4);
+    for (const auto& corner : uv) {
+        Vertex vertex{};
+        for (int axis = 0; axis < 3; ++axis) {
+            vertex.position[axis] = center[axis] + (corner[0] - 0.5f) * width * view[axis * 4]
+                                  + (corner[1] - 0.5f) * height * view[axis * 4 + 1];
+            vertex.normal[axis] = view[axis * 4 + 2];
+        }
+        vertex.uv[0] = corner[0];
+        vertex.uv[1] = corner[1];
+        vertex.point = static_cast<unsigned>(batch.vertices.size());
+        batch.vertices.push_back(vertex);
+    }
+    object.batches.push_back(std::move(batch));
+    return object;
+}
+
+Object importMesh(const std::string& argument) {
+    std::istringstream input(argument);
+    std::string source, name, rename;
+    if (!(input >> std::quoted(source) >> std::quoted(name) >> std::quoted(rename)))
+        throw std::runtime_error("Expected a source scene, mesh name, and optional new name");
+    auto scene = Scene::load(fs::absolute(fs::u8path(source)));
+    const auto match = std::find_if(scene.objects.begin(), scene.objects.end(),
+        [&](const Object& mesh) { return mesh.name == name; });
+    if (match == scene.objects.end()) throw std::runtime_error("Source mesh was not found: " + name);
+    const auto index = static_cast<size_t>(match - scene.objects.begin());
+    if (match->parent >= 0 || !match->poses.empty() || !match->animation.empty()) {
+        auto poses = scene.worldPoses(0);
+        match->poses = {poses[index]};
+        match->animation.clear();
+        match->parent = -1;
+    }
+    match->sidecarName.clear();
+    match->skinPlacement.reset();
+    // Imported mesh geometry retains its baked batch colors and textures.
+    match->material.clear();
+    match->light.reset();
+    match->cameraProjections.clear();
+    match->name = rename.empty() ? importedNodeName(match->name) : std::move(rename);
+    return std::move(*match);
+}
+
+void removeSceneNode(Scene& scene, int index) {
+    auto& objects = scene.objects;
+    if (std::any_of(scene.cameraCuts.begin(), scene.cameraCuts.end(),
+                    [&](const auto& cut) { return cut.second == objects[index].name; }))
+        throw std::runtime_error("Remove the camera's timeline cuts before deleting it");
+    if (!objects[index].animation.empty())
+        throw std::runtime_error("Remove the node's keyframes from the animation YAML before removing the node");
+    const auto& removedNode=objects.at(index);
+    for (const auto& p:scene.sequence.placements) {
+        if ((!p.node.empty() && removedNode.matchesSidecarName(p.node)) ||
+            (scene.sequence.takes.count(p.clip) && scene.sequence.takes.at(p.clip)->tracks.count(
+                removedNode.sidecarName.empty()?removedNode.name:removedNode.sidecarName)))
+            throw std::runtime_error("Remove the node's clip placements before deleting it");
+    }
+    std::vector<std::pair<int, std::vector<Matrix>>> children;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        const auto& node = objects[i];
+        if (node.parent != index) continue;
+        const auto& removed = objects[index];
+        const auto count = std::max<size_t>(1, std::max(removed.poses.size(), node.poses.size()));
+        std::vector<Matrix> rebased;
+        rebased.reserve(count);
+        for (size_t frame = 0; frame < count; ++frame) {
+            const auto& base = node.poses.empty() ? identityMatrix :
+                               node.poses[node.poses.size() == 1 ? 0 : frame];
+            rebased.push_back(compose(removed.localPose(static_cast<int>(frame)), base));
+        }
+        children.emplace_back(static_cast<int>(i), std::move(rebased));
+    }
+    Object removed = std::move(objects[index]);
+    objects.erase(objects.begin() + index);
+    for (auto& node : objects) {
+        if (node.parent == index) node.parent = removed.parent;
+        else if (node.parent > index) --node.parent;
+    }
+    for (auto& [oldIndex, poses] : children) objects[oldIndex - 1].poses.swap(poses);
+
+}
+
+using AxisVector = std::array<float, 3>;
+
+AxisVector cross(const AxisVector& a, const AxisVector& b) {
+    return {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]};
+}
+
+float dot(const AxisVector& a, const AxisVector& b) {
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+Matrix axisOffset(AxisVector axis, float cosine, float sine) {
+    const float length = std::hypot(axis[0], axis[1], axis[2]);
+    if (length == 0) throw std::runtime_error("Rotation axis has zero length");
+    const float x = axis[0]/length, y = axis[1]/length, z = axis[2]/length;
+    const float c = cosine, t = 1 - c;
+    return {c+x*x*t, y*x*t+z*sine, z*x*t-y*sine, 0,
+            x*y*t-z*sine, c+y*y*t, z*y*t+x*sine, 0,
+            x*z*t+y*sine, y*z*t-x*sine, c+z*z*t, 0,
+            0, 0, 0, 1};
+}
+
+struct ParentViewBasis {
+    AxisVector rowX, rowY, rowZ;
+    float determinant;
+};
+
+ParentViewBasis parentViewBasis(const Matrix& parentView) {
+    const AxisVector a{parentView[0], parentView[1], parentView[2]};
+    const AxisVector b{parentView[4], parentView[5], parentView[6]};
+    const AxisVector c{parentView[8], parentView[9], parentView[10]};
+    const auto cofactor = cross(b, c);
+    return {cofactor, cross(c, a), cross(a, b), dot(a, cofactor)};
+}
+
+Matrix trackballOffset(const Matrix& parentView, float dx, float dy) {
+    const auto [rowX, rowY, rowZ, determinant] = parentViewBasis(parentView);
+    if (!std::isfinite(determinant) || determinant == 0)
+        throw std::runtime_error("Cannot rotate under a singular parent transform");
+    const float sign = determinant < 0 ? -1.0f : 1.0f;
+    const AxisVector eyeAxis{-dy * sign, dx * sign, 0};
+    const float radians = std::hypot(dx, dy) * .008726646f;
+    return axisOffset({dot(rowX, eyeAxis), dot(rowY, eyeAxis),
+                       dot(rowZ, eyeAxis)}, std::cos(radians), std::sin(radians));
+}
+
+AxisVector viewPlaneMove(const Matrix& parentView, const Matrix& projection, float clipW,
+                         float screenX, float screenY) {
+    const float projectionDet = projection[0] * projection[5] - projection[4] * projection[1];
+    if (!(clipW > 0) || projectionDet == 0)
+        throw std::runtime_error("Cannot move a node from this view");
+    const AxisVector eye{
+        clipW * (projection[5] * screenX - projection[4] * screenY) / projectionDet,
+        clipW * (projection[0] * screenY - projection[1] * screenX) / projectionDet,
+        0
+    };
+    const auto [rowX, rowY, rowZ, determinant] = parentViewBasis(parentView);
+    if (!std::isfinite(determinant) || determinant == 0)
+        throw std::runtime_error("Cannot move under a singular parent transform");
+    const AxisVector offset{dot(rowX, eye) / determinant,
+                            dot(rowY, eye) / determinant,
+                            dot(rowZ, eye) / determinant};
+    if (!std::all_of(offset.begin(), offset.end(), [](float value) { return std::isfinite(value); }))
+        throw std::runtime_error("Move exceeds the scene's numeric range");
+    return offset;
+}
+
+struct ScreenAxisDrag {
+    float x = 0, y = 0, perspective = 0;
+
+    float amount(float dx, float dy) const {
+        const float lengthSquared = x * x + y * y;
+        if (lengthSquared == 0)
+            throw std::runtime_error("Local axis points toward the view; orbit to move it");
+        float along = (dx * x + dy * y) / lengthSquared;
+        if (along * perspective > .95f) along = .95f / perspective;
+        return along / (1 - along * perspective);
+    }
+};
+
+ScreenAxisDrag projectMoveAxis(const Matrix& parentView, const Matrix& projection,
+                               const Matrix& basePose, const Matrix& clipPose,
+                               char axis, float ndcX, float ndcY) {
+    const int column = 4 * (axis - 'x');
+    const AxisVector local{basePose[column], basePose[column + 1], basePose[column + 2]};
+    const float length = std::hypot(local[0], local[1], local[2]);
+    const float w = clipPose[15];
+    if (!(length > 0) || !(w > 0) || !(ndcX > 0) || !(ndcY > 0)) return {};
+    AxisVector eye{};
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            eye[row] += parentView[4 * col + row] * (local[col] / length);
+    std::array<float, 4> direction{};
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 3; ++col)
+            direction[row] += projection[4 * col + row] * eye[col];
+
+    // Project the axis derivative at the node origin, accounting for zoom and depth.
+    const float x = (direction[0] - clipPose[12] / w * direction[3]) / (w * ndcX);
+    const float y = (direction[1] - clipPose[13] / w * direction[3]) / (w * ndcY);
+    const float reference = std::hypot(eye[0], eye[1], eye[2]) / w *
+                            std::max(std::abs(projection[0] / ndcX),
+                                     std::abs(projection[5] / ndcY));
+    if (!std::isfinite(x) || !std::isfinite(y) || !(std::hypot(x, y) > .015f * reference))
+        return {};
+    return {x, y, direction[3] / w};
+}
+
+struct ProjectedPoint { float x, y, depth; };
+
+std::optional<ProjectedPoint> projectMeshPoint(const MeshPoint& point, const Matrix& clip, Viewport view) {
+    std::array<float, 4> p{};
+    for (int row = 0; row < 4; ++row) {
+        p[row] = clip[12 + row];
+        for (int col = 0; col < 3; ++col) p[row] += clip[col * 4 + row] * point[col];
+    }
+    const float w = p[3];
+    if (!(w > 0) || std::abs(p[0]) >= w || std::abs(p[1]) >= w || std::abs(p[2]) > w)
+        return std::nullopt;
+    return ProjectedPoint{view.x + (p[0] / w + 1) * view.width * .5f,
+                          view.y + (p[1] / w + 1) * view.height * .5f, (p[2] / w + 1) * .5f};
+}
+
+std::optional<unsigned> pickMeshPoint(const Object& object, const Matrix& clip,
+                                      Viewport view, int x, int y, float scaleX, float scaleY) {
+    std::optional<unsigned> picked;
+    constexpr float pickRadius = 14;
+    float best = pickRadius * pickRadius;
+    float bestDepth = 1;
+    for (const auto& [id, point] : meshPoints(object)) {
+        const auto pos = projectMeshPoint(point, clip, view);
+        if (!pos) continue;
+        const float dx = (pos->x - (x + .5f)) / scaleX;
+        const float dy = (pos->y - (y + .5f)) / scaleY;
+        const float distance = dx * dx + dy * dy;
+        if (!(distance < best || (picked && distance == best && pos->depth < bestDepth))) continue;
+        // A corner can lie on a pixel boundary. Sample its immediate
+        // neighborhood so rasterization on an adjoining face cannot mask it.
+        const int cx = static_cast<int>(pos->x), cy = static_cast<int>(pos->y);
+        const int left = std::max(view.x, cx - 1), bottom = std::max(view.y, cy - 1);
+        const int right = std::min(view.x + view.width - 1, cx + 1);
+        const int top = std::min(view.y + view.height - 1, cy + 1);
+        const int sampleWidth = right - left + 1, sampleHeight = top - bottom + 1;
+        std::array<unsigned char, 9 * 4> pixels{};
+        glReadPixels(left, bottom, sampleWidth, sampleHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        unsigned deepest = 0;
+        for (int j = 0; j < sampleWidth * sampleHeight; ++j) {
+            const auto* p = pixels.data() + j * 4;
+            deepest = std::max(deepest, unsigned(p[0] << 16 | p[1] << 8 | p[2]));
+        }
+        if (pos->depth > deepest / 16777215.f + .00002f) continue;
+        best = distance;
+        bestDepth = pos->depth;
+        picked = id;
+    }
+    return picked;
+}
+
+struct VertexSnapDrag {
+    struct Target { MeshPoint point; ProjectedPoint screen; };
+    Matrix clip;
+    Viewport view;
+    std::optional<MeshPoint> anchor;
+    std::optional<ProjectedPoint> marker;
+    std::optional<AxisVector> axis;
+    std::vector<Target> targets;
+
+    void begin(const Scene& scene, size_t edited, const std::vector<Matrix>& world,
+               const MeshSelection* selection, const Matrix& worldToClip,
+               Viewport viewport, float x, float y, char lockedAxis, int frame) {
+        view = viewport;
+        anchor.reset();
+        marker.reset();
+        axis.reset();
+        targets.clear();
+
+        const auto& editedNode = scene.objects[edited];
+        const Matrix& basis = selection ? world[edited] :
+            editedNode.parent < 0 ? identityMatrix : world[editedNode.parent];
+        clip = compose(worldToClip, basis);
+        const AxisVector a{basis[0], basis[1], basis[2]};
+        const AxisVector b{basis[4], basis[5], basis[6]};
+        const AxisVector c{basis[8], basis[9], basis[10]};
+        const AxisVector rows[]{cross(b, c), cross(c, a), cross(a, b)};
+        const float determinant = dot(a, rows[0]);
+        if (!std::isfinite(determinant) || determinant == 0) return;
+        if (lockedAxis) {
+            const int col = lockedAxis - 'x';
+            const auto& base = selection || editedNode.poses.empty() ? identityMatrix :
+                editedNode.poses[editedNode.poses.size() == 1 ? 0 : frame];
+            AxisVector direction{base[4 * col], base[4 * col + 1], base[4 * col + 2]};
+            const auto length = std::hypot(direction[0], direction[1], direction[2]);
+            if (!(length > 0)) return;
+            for (auto& v : direction) v /= length;
+            axis = direction;
+        }
+
+        std::vector<bool> subtree(scene.objects.size());
+        float best = std::numeric_limits<float>::infinity();
+        for (size_t object = 0; object < scene.objects.size(); ++object) {
+            const auto parent = scene.objects[object].parent;
+            subtree[object] = object == edited || (parent >= 0 && subtree[parent]);
+            const auto& transform = world[object];
+            for (const auto& [id, vertex] : meshPoints(scene.objects[object])) {
+                const bool moving = selection ? object == edited && selection->count(id) : subtree[object];
+                MeshPoint point = vertex;
+                if (!selection || object != edited) {
+                    AxisVector relative{};
+                    for (int i = 0; i < 3; ++i) {
+                        relative[i] = transform[12 + i] - basis[12 + i];
+                        for (int j = 0; j < 3; ++j) relative[i] += transform[4 * j + i] * vertex[j];
+                    }
+                    for (int i = 0; i < 3; ++i) point[i] = dot(rows[i], relative) / determinant;
+                }
+                const auto screen = projectMeshPoint(point, clip, view);
+                if (!screen) continue;
+                if (moving) {
+                    const float distance = std::hypot(screen->x - x, screen->y - y);
+                    if (distance < best) {
+                        best = distance;
+                        anchor = point;
+                    }
+                } else {
+                    targets.push_back({point, *screen});
+                }
+            }
+        }
+    }
+
+    MeshPoint snap(MeshPoint offset, float x, float y) {
+        marker.reset();
+        if (!anchor) return offset;
+        MeshPoint moved = *anchor;
+        for (int i = 0; i < 3; ++i) moved[i] += offset[i];
+        const auto screen = projectMeshPoint(moved, clip, view);
+        const Target* closest = nullptr;
+        MeshPoint closestOffset{};
+        float best = 14;
+        for (const auto& target : targets) {
+            MeshPoint candidate{};
+            for (int i = 0; i < 3; ++i) candidate[i] = target.point[i] - (*anchor)[i];
+            if (axis) {
+                const float along = dot(candidate, *axis);
+                bool aligned = true;
+                for (int i = 0; i < 3; ++i)
+                    if (std::abs(candidate[i] - along * (*axis)[i]) > .00001f) aligned = false;
+                if (!aligned) continue;
+            }
+            const float cursorDistance = std::hypot(target.screen.x - x, target.screen.y - y);
+            const float anchorDistance = screen ? std::hypot(target.screen.x - screen->x,
+                                                             target.screen.y - screen->y) :
+                                                   std::numeric_limits<float>::infinity();
+            const float distance = std::min(cursorDistance, anchorDistance + 3);
+            if (distance < best ||
+                (closest && distance == best && target.screen.depth < closest->screen.depth)) {
+                closest = &target;
+                closestOffset = candidate;
+                best = distance;
+            }
+        }
+        if (!closest) return offset;
+        marker = closest->screen;
+        return closestOffset;
+    }
+};
+
+void drawSnapMarker(bitgui::Canvas& canvas, const ProjectedPoint& point) {
+    const int x = static_cast<int>(point.x), y = static_cast<int>(point.y);
+    for (const auto& rect : {std::array<int, 4>{x - 6, y - 6, 13, 1},
+                             {x - 6, y + 6, 13, 1}, {x - 6, y - 5, 1, 11},
+                             {x + 6, y - 5, 1, 11}}) {
+        canvas.rect(rect[0], rect[1], rect[2], rect[3], {.85f, 1, .30f});
+    }
+}
+
+void rotateAroundPivot(Matrix& pose, const Matrix& offset) {
+    const auto original = pose;
+    pose = compose(offset, original);
+    std::copy(original.begin() + 12, original.end(), pose.begin() + 12);
+}
+
+void rotateSceneNode(Scene& scene, const std::string& argument, bool lcs = false) {
+    std::istringstream input(argument);
+    input.imbue(std::locale::classic());
+    std::string name;
+    char axis;
+    float degrees;
+    if (!(input >> std::quoted(name) >> axis >> degrees) ||
+        axis < 'x' || axis > 'z' || !std::isfinite(degrees))
+        throw std::runtime_error("Expected a node name, x/y/z axis and finite degrees");
+    const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
+        [&](const Object& object) { return object.name == name; });
+    if (node == scene.objects.end()) throw std::runtime_error("Unknown node: " + name);
+    auto poses = node->poses;
+    if (poses.empty()) poses.push_back(identityMatrix);
+    const auto rotation = axisRotation(axis - 'x', std::remainder(degrees, 360.0f));
+    for (auto& pose : poses) {
+        auto offset = rotation;
+        if (lcs) {
+            const int column = 4 * (axis - 'x');
+            const int a = (axis - 'x' + 1) % 3;
+            const int b = (axis - 'x' + 2) % 3;
+            offset = axisOffset({pose[column], pose[column + 1], pose[column + 2]},
+                                rotation[4 * a + a], rotation[4 * a + b]);
+        }
+        rotateAroundPivot(pose, offset);
+    }
+    node->poses.swap(poses);
+
+}
+
+void transformNode(Scene& scene, const std::string& name, char mode, char axis, float amount) {
+    if (!std::isfinite(amount) || (mode == 's' && amount <= 0))
+        throw std::runtime_error("Scale must be positive and transform values must be finite");
+    if (mode == 'r') {
+        std::ostringstream argument;
+        argument.imbue(std::locale::classic());
+        argument << std::quoted(name) << ' ' << (axis ? axis : 'z') << ' '
+                 << std::setprecision(std::numeric_limits<float>::max_digits10) << amount;
+        rotateSceneNode(scene, argument.str(), true);
+        return;
+    }
+    const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
+        [&](const Object& object) { return object.name == name; });
+    if (node == scene.objects.end()) throw std::runtime_error("Unknown node: " + name);
+    auto poses = node->poses;
+    if (poses.empty()) poses.push_back(identityMatrix);
+    const int column = axis ? (axis - 'x') * 4 : 0;
+    for (auto& pose : poses) {
+        if (mode == 's') {
+            for (int col = 0; col < 12; col += 4) {
+                if (axis && col != column) continue;
+                for (int i = 0; i < 3; ++i) pose[col + i] *= amount;
+            }
+        } else {
+            const float length = std::hypot(pose[column], pose[column + 1], pose[column + 2]);
+            if (length == 0) throw std::runtime_error("Local move axis has zero length");
+            for (int i = 0; i < 3; ++i) pose[12 + i] += amount * (pose[column + i] / length);
+        }
+        if (!std::all_of(pose.begin(), pose.end(), [](float n) { return std::isfinite(n); }))
+            throw std::runtime_error("Transform exceeds the scene's numeric range");
+    }
+    node->poses.swap(poses);
+}
+
+bool openHelp() {
+    const char* base = SDL_GetBasePath();
+    if (!base) return false;
+    const auto file = fs::u8path(base) / "docs" / "index.html";
+    std::error_code error;
+    if (!fs::is_regular_file(file, error)) return false;
+    const auto path = file.generic_u8string();
+    std::string url = path.front() == '/' ? "file://" : "file:///";
+    constexpr char hex[] = "0123456789ABCDEF";
+    for (unsigned char ch : path) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '/' || ch == ':' || ch == '-' ||
+            ch == '_' || ch == '.' || ch == '~') {
+            url += static_cast<char>(ch);
+        } else {
+            url += '%';
+            url += hex[ch >> 4];
+            url += hex[ch & 15];
+        }
+    }
+    return SDL_OpenURL(url.c_str());
+}
+
+int editorSelection(const Scene& scene) {
+    if (scene.editor.selection.empty()) return -1;
+    const auto found = std::find_if(scene.objects.begin(), scene.objects.end(),
+        [&](const Object& object) { return object.name == scene.editor.selection; });
+    return found == scene.objects.end() ? -1 : static_cast<int>(found - scene.objects.begin());
+}
+
+class LiveResizeWatch {
+    SDL_Window* window;
+    SDL_WindowID id;
+    std::function<void()> paint;
+    bool painting = false;
+    std::exception_ptr error;
+
+    static bool SDLCALL onEvent(void* userdata, SDL_Event* event) {
+        if (!SDL_IsMainThread()) return true;
+        switch (event->type) {
+        case SDL_EVENT_WINDOW_EXPOSED:
+        case SDL_EVENT_WINDOW_MOVED:
+        case SDL_EVENT_WINDOW_RESIZED:
+            break;
+        default:
+            return true;
+        }
+        auto& self = *static_cast<LiveResizeWatch*>(userdata);
+        if (event->window.windowID != self.id || self.painting || self.error ||
+            SDL_GL_GetCurrentWindow() != self.window) return true;
+        // Native move and resize loops can block the preview event pump.
+        self.painting = true;
+        try { self.paint(); }
+        catch (...) { self.error = std::current_exception(); }
+        self.painting = false;
+        return true;
+    }
+
+public:
+    LiveResizeWatch(SDL_Window* window, std::function<void()> paint)
+        : window(window), id(SDL_GetWindowID(window)), paint(std::move(paint)) {
+        must(SDL_AddEventWatch(onEvent, this));
+    }
+
+    ~LiveResizeWatch() { SDL_RemoveEventWatch(onEvent, this); }
+    LiveResizeWatch(const LiveResizeWatch&) = delete;
+    LiveResizeWatch& operator=(const LiveResizeWatch&) = delete;
+
+    void rethrowError() const { if (error) std::rethrow_exception(error); }
+};
+
+struct DocumentRequest {
+    fs::path path;
+    bool untitled = false;
+    bool chooseTemplate = false;
+};
+
+bool newSceneShortcut(const SDL_KeyboardEvent& key) {
+    const bool ctrl = (key.mod & SDL_KMOD_CTRL) != 0;
+    const bool cmd = (key.mod & SDL_KMOD_GUI) != 0;
+    return key.key == SDLK_N && ctrl != cmd && !(key.mod & (SDL_KMOD_SHIFT | SDL_KMOD_ALT));
+}
+
+DocumentRequest newDocument(std::string_view name = "empty") {
+    const auto file = std::string(name) + ".toyfix";
+    return {fs::u8path(SDL_GetBasePath()) / "templates" / file, true};
+}
+
+DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, bool untitled,
+                 const AppControl& control, std::unique_ptr<Renderer>& replacement,
+                 std::optional<PhysicsEngine> physicsOverride, VideoExport& videoExport,
+                 bool startInteractive, bool mouseCamera, OverlayFonts& overlayFonts, fs::path& workspaceRoot) {
+    auto& scene = renderer.scene;
+    auto& app = scene.settings;
+    const int last = static_cast<int>(scene.cameras.size()) - 1;
+    int frame = scene.editor.frame, selected = editorSelection(scene);
+    bool groupSelected = selected >= 0 && scene.editor.group;
+    std::vector<std::pair<int, bool>> secondarySelection;
+    std::vector<int> tracks;
+    std::vector<std::string> materialRows;
+    KeySelection selectedKeys;
+    std::optional<KeyDrag> keyDrag;
+    bool poseMode = false;
+    int trackScroll = 0;
+    TimelineView timelineView;
+    std::optional<int> timelinePanX;
+    struct RangeDrag {
+        bool end;
+        int mouseX;
+        RenderRange preview;
+        bool moved = false;
+    };
+    std::optional<RangeDrag> rangeDrag;
+    std::optional<AnimationKey> dragOriginalKey;
+    decltype(scene.previewKey) poseBeforeDrag;
+    auto savedClips=scene.clips;
+    auto savedMaterialClips = scene.sequence.materialClips;
+    auto savedTracks = scene.animationTracks();
+    auto savedMaterialTracks = scene.materialTracks();
+    bool& vertexSnap = app.vertexSnap;
+    app.msaaSamples = renderer.msaa.select(app.msaaSamples);
+    auto sampleLabel = [](int count) { return count ? std::to_string(count) + "x" : std::string("Off"); };
+    bool meshEdit = false;
+    MeshSelection meshSelection;
+    std::optional<Object> dragOriginalMesh;
+    bool meshDragChanged = false;
+    VertexSnapDrag snapDrag;
+    float dragStartX = 0, dragStartY = 0;
+    SceneHistory history;
+    bool running = true, playing = false, scrubbing = false, redraw = true;
+    bool visualKeys = false, objectKeys = false;
+    bool interactive = false, editPlaying = false;
+    bool renderView = false, livePostprocess = false, choosingVideo = false, choosingSceneSave = false;
+    std::optional<bitgui::TextPanel> projectNotes;
+    std::optional<bitgui::TreeNavigator> navigator;
+    std::optional<bitgui::WorkspaceNavigator> files;
+#if defined(__linux__) && !defined(__ANDROID__)
+    std::optional<LinuxScenePicker> scenePicker;
+#endif
+    bool fileSearch = false;
+    auto activeTree = [&] { return files ? files->model() : navigatorModel(scene); };
+    std::optional<bitgui::NumericHudMenu> transformMenu;
+    static bool timelineVisible = true;
+    std::string lastNavigatorNode;
+    std::string lastNodeSearch;
+    int lastSearchNode = -1;
+    int editFrame = frame;
+    std::unique_ptr<InteractiveRun> run;
+    std::string physicsProbe;
+    std::string viewKeys;
+    std::string lastInspectionCamera;
+    auto inspectCamera = [&](std::string name) {
+        scene.inspectionCamera = std::move(name);
+        if (!scene.inspectionCamera.empty()) lastInspectionCamera = scene.inspectionCamera;
+    };
+    auto toggleInspectionCamera = [&] {
+        if (!scene.inspectionCamera.empty()) { inspectCamera({}); return; }
+        if (scene.cameraNode(lastInspectionCamera) >= 0) {
+            inspectCamera(lastInspectionCamera);
+            return;
+        }
+        const auto first = std::find_if(scene.objects.begin(), scene.objects.end(),
+            [](const Object& node) { return node.isCamera(); });
+        inspectCamera(first == scene.objects.end() ? std::string{} : first->name);
+    };
+    char transformMode = '\0';
+    bool transformButton = false, transformDragging = false;
+    float dragX = 0, dragY = 0;
+    std::vector<Matrix> dragOriginal;
+    Matrix dragParentView = identityMatrix, dragProjection = identityMatrix;
+    float dragClipW = 1, dragNdcX = 0, dragNdcY = 0;
+    ScreenAxisDrag dragMoveAxis;
+    char rotationAxis = '\0';
+    std::string rotationAngle, rotationNode;
+    std::string status;
+    static std::array<float, 3> transformSteps{.1f, 15.0f, .1f};
+    enum class EditTarget { uv, name, clipName, rangeStart, rangeEnd, poseKey, materialKey, materialValue, cameraCut };
+    struct InlineEdit {
+        std::string text;
+        size_t caret;
+        EditTarget target;
+        int frame = 0, row = -1;
+        std::string material;
+        bool replaceOnInput = false;
+        std::string property;
+        int components = 0;
+        bitgui::CalloutRow pickerRow;
+        std::optional<bitgui::ColorPicker> picker;
+    };
+    std::optional<InlineEdit> inlineEdit;
+    std::function<void()> editSelectedKey;
+    std::optional<MaterialKeySelection> selectedMaterialKey;
+    auto clearKeyEditTarget = [&] {
+        if (selectedMaterialKey) redraw = true;
+        editSelectedKey = {};
+        selectedMaterialKey.reset();
+    };
+    Navigation nav = scene.editor.navigation, editNavigation;
+    bool panning = false, orbiting = false;
+    SDL_Keymod heldModifiers = SDL_GetModState();
+    DocumentRequest nextScene;
+    std::optional<DocumentRequest> switchAfterSave;
+    using Clock = std::chrono::steady_clock;
+#ifdef TOYFIX_WITH_SCHEME
+    SchemePreview scheme(path,scene.language==ProjectLanguage::legacy);
+    auto projectScript=scene.language==ProjectLanguage::legacy ? nullptr : std::make_unique<ProjectScript>(scene,path);
+    bitgui::Console console;
+    std::string schemeStatus;
+#endif
+    auto start = Clock::now();
+    auto runStart = start;
+    std::optional<Clock::time_point> interactivePause;
+    struct PausedPose {
+        size_t node;
+        std::vector<Matrix> authored;
+        Matrix initial, offset;
+    };
+    std::vector<PausedPose> pausedPoses;
+    int editSelection = -1;
+    bool editGroup = false;
+    std::vector<std::pair<int, bool>> editSecondary;
+    int lastRunFrame = -1;
+    int startFrame = 0;
+    auto resetTrackSelection = [&] {
+        secondarySelection.clear();
+        selectedKeys.clear();
+        keyDrag.reset();
+        clearKeyEditTarget();
+        scene.previewKey.reset();
+        poseMode = false;
+        trackScroll = 0;
+    };
+    std::vector<TimelineStrip> strips;
+    int stripSelection = -1, editStrip = -1, arrangementFrame = 0;
+    std::optional<SkinPlacement> previewSkin;
+    int previewSkinNode = -1;
+    bool placingClip = false;
+    std::vector<ClipChoice> clipChoices;
+    std::optional<size_t> pressedClipRow;
+    std::optional<std::pair<int,int>> clipPress;
+    std::optional<int> clipDrop;
+    auto stripPlacement = [&](const TimelineStrip& strip) -> const ClipPlacement& {
+        return strip.index < 0 ? *scene.previewClip : scene.sequence.placements.at(strip.index);
+    };
+    std::optional<int> stripMouseFrame, clipKeyDrag;
+    int stripPreviewDelta = 0, materialDragX = 0, scrubOffset = 0;
+    auto clearStripSelection = [&] {
+        if (stripSelection < 0) return;
+        stripSelection = -1;
+        stripMouseFrame.reset();
+        stripPreviewDelta = 0;
+        redraw = true;
+    };
+    auto refreshTracks = [&] {
+        strips = timelineStrips(scene);
+        if (scene.previewClip) {
+            const auto& clip = *scene.previewClip;
+            editStrip = static_cast<int>(strips.size());
+            strips.push_back({StripSource::placed, -1, clip.clip, 0, scene.clipDuration(clip)});
+        }
+        if (previewSkin) {
+            const auto& object = scene.objects.at(previewSkinNode);
+            editStrip = static_cast<int>(strips.size());
+            strips.push_back({StripSource::skin, previewSkinNode, object.skin->clips[previewSkin->clip].name, 0, previewSkin->lastFrame});
+        }
+        if (editStrip >= static_cast<int>(strips.size())) editStrip = -1;
+        if (stripSelection >= static_cast<int>(strips.size())) stripSelection = -1;
+        tracks.clear();
+        if (selected >= 0) tracks.push_back(selected);
+        for (const auto& entry : secondarySelection) tracks.push_back(entry.first);
+        std::sort(tracks.begin(), tracks.end());
+        materialRows.clear();
+        for (int node : tracks) {
+            const auto& name = scene.objects[node].material;
+            if (!name.empty() && std::find(materialRows.begin(), materialRows.end(), name) == materialRows.end())
+                materialRows.push_back(name);
+        }
+        if (editStrip >= 0) {
+            const auto& strip = strips[editStrip];
+            tracks.clear();
+            materialRows.clear();
+            if (strip.source == StripSource::pose || strip.source == StripSource::skin) tracks.push_back(strip.index);
+            if (strip.source == StripSource::material) materialRows.push_back(strip.name);
+        }
+    };
+    int propertyRow = 0;
+    auto activeMaterialClip = [&]() -> MaterialClip* {
+        if (!scene.previewClip) return nullptr;
+        auto it = scene.sequence.materialClips.find(scene.previewClip->clip);
+        return it == scene.sequence.materialClips.end() ? nullptr : &it->second;
+    };
+    auto activeProperty = [&]() -> std::string {
+        const auto& properties = scene.materials.at(activeMaterialClip()->material).properties;
+        if (properties.empty()) return {};
+        return std::next(properties.begin(), std::clamp(propertyRow,0,int(properties.size())-1))->first;
+    };
+    auto timelineBar = [&](int height) {
+        int rows = static_cast<int>(strips.size());
+        if (editStrip >= 0) {
+            const auto& strip = strips[editStrip];
+            rows = 1;
+            if (strip.source == StripSource::placed) {
+                const auto& p = stripPlacement(strip);
+                if (auto clip = activeMaterialClip()) rows = static_cast<int>(scene.materials.at(clip->material).properties.size());
+                else if (p.node.empty()) {
+                    const auto& take = *scene.sequence.takes.at(p.clip);
+                    rows = static_cast<int>(take.tracks.size() + take.propertyRowCount());
+                }
+            }
+        }
+        return timelineVisible ? timelineStackHeight(height, rows, trackScroll) : 0;
+    };
+    auto seek = [&](int next) {
+        next = std::clamp(next, 0, last);
+        if (frame != next) scene.previewKey.reset();
+        frame = next;
+        playing = false;
+        redraw = true;
+    };
+    TimelineView arrangementView;
+    auto closeClip = [&] {
+        if (editStrip < 0) return;
+        clearKeyEditTarget();
+        scene.previewClip.reset();
+        scene.syncSequenceMaterials();
+        previewSkin.reset();
+        scene.previewKey.reset();
+        poseMode = playing = false;
+        editStrip = -1;
+        trackScroll = 0;
+        timelineView = arrangementView;
+        seek(arrangementFrame);
+        refreshTracks();
+    };
+    auto openSource = [&](ClipPlacement source) {
+        if (editStrip < 0) { arrangementView = timelineView; arrangementFrame = frame; }
+        clearKeyEditTarget();
+        propertyRow = 0;
+        source.start = 0;
+        previewSkin.reset();
+        scene.previewClip = source;
+        scene.syncSequenceMaterials();
+        scene.previewKey.reset();
+        for (size_t i=0; !source.node.empty() && i<scene.objects.size(); ++i)
+            if (scene.objects[i].matchesSidecarName(source.node)) {
+                selected=static_cast<int>(i); groupSelected=false; secondarySelection.clear();
+            }
+        poseMode = !source.node.empty();
+        trackScroll = 0;
+        timelineVisible = true;
+        timelineView.first = 0;
+        timelineView.span = std::min(last, std::max(static_cast<int>(scene.fps), scene.clipDuration(source)));
+        refreshTracks();
+        seek(0);
+        status = activeMaterialClip() ? "Material clip | Up/Down property | K key | E edit | Esc movie" :
+            "CLIP | "+source.clip+" | local frames | Esc movie";
+    };
+    auto openStrip = [&](int row) {
+        const auto strip = strips.at(row);
+        stripSelection = row;
+        if (strip.source == StripSource::placed) { openSource(stripPlacement(strip)); return; }
+        arrangementView = timelineView;
+        arrangementFrame = frame;
+        editStrip = row;
+        trackScroll = 0;
+        timelineView.first=strip.first;
+        timelineView.span=std::max(1,strip.last-strip.first);
+        if (strip.source==StripSource::pose) { selected=strip.index; poseMode=true; }
+        seek(std::clamp(frame,strip.first,strip.last));
+        status = strip.name + " | local time | Esc movie";
+    };
+    auto showClips = [&](std::string_view highlight = {}) {
+        closeClip();
+        std::vector<int> nodes;
+        if (selected >= 0) nodes.push_back(selected);
+        for (const auto& entry : secondarySelection) nodes.push_back(entry.first);
+        try { clipChoices = selectionClips(scene,path,nodes); }
+        catch (const std::exception& error) { status=error.what(); redraw=true; return; }
+        std::vector<bitgui::NumericHudMenu::Row> rows;
+        for (const auto& choice : clipChoices)
+            rows.emplace_back(clipChoiceLabel(scene,choice,nodes.size()>1));
+        pressedClipRow.reset();
+        if (rows.empty()) { status="Select a node to create or edit a clip"; return; }
+        placingClip=true;
+        timelineVisible=true;
+        transformMenu.emplace("Clips",std::move(rows),"Enter open   Shift+Enter place   Esc close");
+        transformMenu->highlight(highlight);
+        playing=false;
+        redraw=true;
+    };
+    RecordSet savedRecordSet, draftRecordSet;
+    bool recordSetLoaded=false, recordHud=false;
+    RecordCandidates candidates;
+    std::vector<std::string> recordRows;
+    auto loadRecordSet = [&] {
+        auto sidecar=path;
+        const auto spec=projectScript ? projectScript->spec : InteractiveSpec::load(sidecar += ".inter");
+        if (!recordSetLoaded) {
+            if(!projectScript) scene.recordSet=spec.recordNodes;
+            savedRecordSet=scene.recordSet;
+            recordSetLoaded=true;
+        }
+        candidates=recordCandidates(scene,path,spec,physicsOverride);
+    };
+    auto applyRecordSet = [&](const RecordSet& choice) {
+        if (choice) for (const auto& name:*choice)
+            if (!candidates.reasons.count(name)) throw std::runtime_error("Unavailable recording target: "+name);
+        if (scene.recordSet!=choice) {
+            history.record(scene.objects,-1,{}, {}, {}, {}, {}, std::optional<RecordSet>(std::in_place,scene.recordSet));
+            scene.recordSet=choice;
+            redraw=true;
+        }
+    };
+    auto refreshRecordRows = [&] {
+        const auto enabled=candidates.resolve(draftRecordSet);
+        transformMenu->setLabel(0,draftRecordSet ? "Mode: Custom" : "Mode: Automatic");
+        for (size_t i=0;i<recordRows.size();++i) {
+            const auto& name=recordRows[i];
+            const auto reason=candidates.reasons.find(name);
+            auto node=std::find_if(scene.objects.begin(),scene.objects.end(),[&](const Object& o){return o.matchesSidecarName(name);});
+            transformMenu->setLabel(i+1,std::string(enabled.count(name)?"[x] ":"[ ] ")+
+                (node==scene.objects.end()?name:node->name)+" - "+(reason==candidates.reasons.end()?"unavailable":reason->second));
+        }
+    };
+    auto openRecordHud = [&] {
+        loadRecordSet();
+        draftRecordSet=scene.recordSet;
+        recordRows.clear();
+        for (const auto& entry:candidates.reasons) recordRows.push_back(entry.first);
+        if (draftRecordSet) for (const auto& name:*draftRecordSet)
+            if (!candidates.reasons.count(name)) recordRows.push_back(name);
+        std::vector<bitgui::NumericHudMenu::Row> rows(recordRows.size()+1,bitgui::NumericHudMenu::Row(""));
+        if (recordRows.empty()) rows.emplace_back(candidates.hint);
+        rows.emplace_back("Apply"); rows.emplace_back("Cancel");
+        placingClip=false;
+        transformMenu.emplace("Recording set",std::move(rows),"Space toggle   Enter apply   Esc cancel");
+        recordHud=true;
+        refreshRecordRows();
+        redraw=true;
+    };
+    auto finishRecordHud = [&](bool confirm) {
+        if (confirm) applyRecordSet(draftRecordSet);
+        recordHud=false; transformMenu.reset(); redraw=true;
+        status=confirm?"Recording set updated":"";
+    };
+    auto toggleRecordRow = [&] {
+        const auto row=transformMenu->choiceIndex();
+        if (row==0) {
+            if (draftRecordSet) draftRecordSet.reset();
+            else draftRecordSet=candidates.resolve({});
+        } else if (row<=recordRows.size()) {
+            if (!draftRecordSet) draftRecordSet=candidates.resolve({});
+            const auto& name=recordRows[row-1];
+            if (!draftRecordSet->erase(name) && candidates.reasons.count(name)) draftRecordSet->insert(name);
+        } else if (transformMenu->choice()=="Apply") { finishRecordHud(true); return; }
+        else if (transformMenu->choice()=="Cancel") { finishRecordHud(false); return; }
+        refreshRecordRows(); redraw=true;
+    };
+    auto retimeClipKey = [&](int index, int at) {
+        const auto& placement = stripPlacement(strips.at(editStrip));
+        auto& keys = scene.clips.at(placement.clip).keys;
+        if (index <= 0 || index >= static_cast<int>(keys.size())) return;
+        const int localMs = static_cast<int>(std::lround((at - placement.start) * 1000.0 / scene.fps));
+        if (at == placement.start + static_cast<int>(std::lround(keys[index].frame * scene.fps / 1000))) return;
+        if (localMs <= keys[index-1].frame || (index+1 < static_cast<int>(keys.size()) && localMs >= keys[index+1].frame)) {
+            status = "Keys must remain in order";
+            return;
+        }
+        auto previous = scene.clips;
+        keys[index].frame = localMs;
+        try {
+            scene.validateSequence();
+            history.record(scene.objects, -1, {}, {}, {}, {}, std::move(previous));
+            seek(at);
+        } catch (const std::exception& error) {
+            scene.clips.swap(previous);
+            status = error.what();
+        }
+        redraw = true;
+    };
+    auto moveStrip = [&](int row, int delta) {
+        if (!delta || row < 0 || row >= static_cast<int>(strips.size())) return false;
+        const auto strip = strips[row];
+        if (strip.first+delta<0 || strip.last+delta>last) { status="Placement exceeds timeline"; return false; }
+        auto oldObjects=scene.objects;
+        auto oldMaterials=scene.materials;
+        auto oldSequence=scene.sequence;
+        if (strip.source==StripSource::placed) {
+            auto& p=scene.sequence.placements[strip.index];
+            p.start+=delta;
+        } else if(strip.source==StripSource::pose) {
+            for(auto& key:scene.objects[strip.index].animation) key.frame+=delta;
+        } else if(strip.source==StripSource::skin) {
+            auto& p=*scene.objects[strip.index].skinPlacement;
+            p.firstFrame+=delta; p.lastFrame+=delta;
+        } else {
+            auto& keys=scene.materials.at(strip.name).keys;
+            MaterialKeys moved;
+            for(const auto& [at,value]:keys) moved.emplace(at+delta,value);
+            keys.swap(moved);
+        }
+        try { scene.validateSequence(); }
+        catch(const std::exception& error) {
+            scene.objects.swap(oldObjects); scene.materials.swap(oldMaterials);
+            scene.sequence=std::move(oldSequence); status=error.what(); return false;
+        }
+        scene.syncSequenceMaterials();
+        history.record(std::move(oldObjects),-1,std::move(oldMaterials),{}, {},std::move(oldSequence));
+        status="Moved "+strip.name+" to frame "+std::to_string(scene.start+strip.first+delta);
+        redraw=true; return true;
+    };
+    auto placeClip = [&](const std::string& name, int target, int at) {
+        const bool take=scene.sequence.takes.count(name) || scene.sequence.materialClips.count(name);
+        if(!take && target<0) throw std::runtime_error("Select a target node");
+        auto before=scene.sequence;
+        std::string node;
+        if(!take) {
+            const auto& o=scene.objects.at(target);
+            node=o.sidecarName.empty()?o.name:o.sidecarName;
+        }
+        scene.sequence.placements.push_back({name,node,at});
+        try {scene.validateSequence();} catch(...) {scene.sequence=std::move(before);throw;}
+        history.record(scene.objects,-1,scene.materials,{}, {},std::move(before));
+        scene.syncSequenceMaterials();
+        stripSelection=static_cast<int>(scene.sequence.placements.size())-1;
+        status="Placed "+name;
+        redraw=true;
+    };
+    auto removePlacement = [&](int index) {
+        history.record(scene.objects,-1,scene.materials,{}, {},scene.sequence);
+        scene.sequence.placements.erase(scene.sequence.placements.begin()+index);
+        scene.syncSequenceMaterials();
+        stripSelection=editStrip=-1;
+        redraw=true;
+    };
+    auto togglePlayback = [&] {
+        playing = !playing;
+        if (playing) scene.previewKey.reset();
+        if (playing && frame == last) {
+            if (run && run->animationFrame()) playing = false;
+            else frame = 0;
+        }
+        startFrame = frame;
+        start = Clock::now();
+        redraw = true;
+    };
+    auto editorState = [&] {
+        return EditorState{interactive ? editFrame : editStrip >= 0 ? arrangementFrame : frame, interactive ? editNavigation : nav,
+                           interactive ? (editSelection < 0 ? "" : scene.objects[editSelection].name) :
+                               (selected < 0 ? "" : scene.objects[selected].name),
+                           interactive ? editGroup : groupSelected};
+    };
+    EditorState savedEditor = editorState();
+    auto savedBounds = app.bounds;
+    int savedSamples = app.msaaSamples;
+    bool savedSnap = vertexSnap;
+    auto settingsDirty = [&] {
+        return app.hasWindowChange(savedBounds) || savedSamples != app.msaaSamples || savedSnap != vertexSnap;
+    };
+    auto sceneDirty = [&] { return history.dirty() || !(editorState() == savedEditor); };
+    auto isDirty = [&] { return sceneDirty() || settingsDirty(); };
+    std::optional<Navigation> viewBeforeGesture;
+    std::optional<Clock::time_point> wheelDeadline;
+    auto previewAspect = [&] {
+        int width = 0, height = 0;
+        must(SDL_GetWindowSizeInPixels(window, &width, &height));
+        return height > 0 ? static_cast<float>(width) / height : 0.0f;
+    };
+    bool cameraGestureRecorded = false;
+    std::map<std::string, ViewFocus> cameraPivots;
+    auto navigate = [&](auto change, bool gesture = false) {
+        const int camera = scene.inspectionCameraNode();
+        if (camera < 0) {
+            const auto before = nav;
+            if (!change(nav)) return false;
+            if (!interactive && !(before == nav)) {
+                if (!gesture) history.recordView(before, nav);
+                else if (!viewBeforeGesture) viewBeforeGesture = before;
+            }
+        } else {
+            const auto& node = scene.objects[camera];
+            const auto name = node.sidecarName.empty() ? node.name : node.sidecarName;
+            Navigation step;
+            const auto pivot = cameraPivots.find(name);
+            if (pivot != cameraPivots.end()) {
+                step.focus = pivot->second;
+                step.focus->framed = false;
+            }
+            const auto before = step;
+            if (!change(step)) return false;
+            if (!(step == before)) {
+                if (!gesture || !cameraGestureRecorded) history.record(scene.objects);
+                if (gesture) cameraGestureRecorded = true;
+                applyCameraNavigation(scene, frame, camera, step, previewAspect());
+                if (step.focus) {
+                    const bool showPivot = step.focus->framed || (pivot != cameraPivots.end() && pivot->second.framed);
+                    cameraPivots[name] = *step.focus;
+                    cameraPivots[name].framed = showPivot;
+                }
+            }
+        }
+        redraw = true;
+        return true;
+    };
+    auto finishViewGesture = [&] {
+        if (viewBeforeGesture) {
+            history.recordView(std::move(*viewBeforeGesture), nav);
+            viewBeforeGesture.reset();
+        }
+        cameraGestureRecorded = false;
+        wheelDeadline.reset();
+    };
+    auto zoomedPreview = [](const Navigation& nav, float steps, float anchorX = 0, float anchorY = 0) {
+        auto next = nav;
+        next.zoom = std::clamp(nav.zoom * std::pow(1.15f, steps), minPreviewZoom, maxPreviewZoom);
+        if (!nav.focus || !nav.focus->framed) {
+            const float ratio = next.zoom / nav.zoom;
+            next.x = anchorX + (nav.x - anchorX) * ratio;
+            next.y = anchorY + (nav.y - anchorY) * ratio;
+        }
+        return next;
+    };
+    auto dragView = [&](bool orbit, float dx, float dy, float ndcX, float ndcY) {
+        navigate([&](Navigation& viewNav) {
+            if (orbit) return orbitView(scene, frame, dx * .35f, dy * .35f, viewNav);
+            viewNav.x += ndcX;
+            viewNav.y -= ndcY;
+            return true;
+        }, true);
+    };
+    auto restorePausedPoses = [&](bool apply) {
+        if (!interactivePause) return;
+        if (apply) {
+            for (const auto& entry : pausedPoses) {
+                const auto& pose = scene.objects[entry.node].poses.front();
+                for (int i = 0; i < 12; i += 4) {
+                    const auto scale = std::hypot(pose[i], pose[i + 1], pose[i + 2]);
+                    if (!std::isfinite(scale) || scale < .01f || scale > 100)
+                        throw std::runtime_error("Actor scale must be between 0.01 and 100");
+                }
+            }
+        }
+        for (auto& entry : pausedPoses) {
+            auto& object = scene.objects[entry.node];
+            const auto pose = object.poses.front();
+            object.poses.swap(entry.authored);
+            if (apply && pose != entry.initial) {
+                run->repose(entry.node, pose);
+                run->localOffsets[entry.node] = compose(inverseAffine(scene.sequencePose(object, frame)), pose);
+            } else run->localOffsets[entry.node] = entry.offset;
+        }
+        pausedPoses.clear();
+        if (apply) {
+            const auto elapsed = Clock::now() - *interactivePause;
+            start += elapsed;
+            runStart += elapsed;
+            run->resumeClock(elapsed);
+        }
+        interactivePause.reset();
+    };
+    auto leaveInteractive = [&] {
+        restorePausedPoses(false);
+        selected = editSelection;
+        groupSelected = editGroup;
+        secondarySelection = editSecondary;
+        interactive = false;
+        run.reset();
+        nav = editNavigation;
+        panning = orbiting = false;
+#ifdef TOYFIX_WITH_SCHEME
+        scheme.event("interactive-stop", "exit");
+#endif
+    };
+    auto beginViewportDrag = [&](Uint8 button) {
+        const auto modifiers = heldModifiers;
+        if (button == SDL_BUTTON_MIDDLE) {
+            orbiting = (modifiers & SDL_KMOD_SHIFT) == 0;
+            panning = !orbiting;
+        } else if (button == SDL_BUTTON_LEFT && (modifiers & SDL_KMOD_ALT)) {
+            orbiting = true;
+            panning = false;
+        } else return false;
+        return true;
+    };
+    auto pageZoom = [&](SDL_Keycode key, SDL_Keymod modifiers, bool repeat) {
+        if (repeat || (modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return;
+        navigate([&](Navigation& view) {
+            view = zoomedPreview(view, key == SDLK_PAGEUP ? 1.0f : -1.0f);
+            return true;
+        });
+    };
+    auto expireWheelGesture = [&] {
+        if (wheelDeadline && Clock::now() >= *wheelDeadline) finishViewGesture();
+    };
+    auto transformTarget = [&] {
+        return std::find_if(scene.objects.begin(), scene.objects.end(),
+            [&](const Object& object) { return object.name == rotationNode; });
+    };
+    auto frameSelection = [&](Navigation& nav, bool preserveScale) {
+        const float aspect = previewAspect();
+        if (!meshEdit && !secondarySelection.empty()) {
+            auto nodes = secondarySelection;
+            nodes.emplace_back(selected, groupSelected);
+            return focusView(scene, frame, -1, true, nav, false, nullptr, preserveScale, &nodes, aspect);
+        }
+        if (meshEdit && selected >= 0 && !meshSelection.empty()) {
+            const auto pivot = meshSelectionCenter(scene.objects[selected], meshSelection);
+            return focusView(scene, frame, selected, true, nav, false, &pivot, preserveScale, nullptr, aspect);
+        }
+        const int target = selected == scene.inspectionCameraNode() ? -1 : selected;
+        return focusView(scene, frame, target, true, nav, groupSelected, nullptr, preserveScale, nullptr, aspect);
+    };
+    auto leaveMeshEdit = [&] {
+        meshEdit = false;
+        meshSelection.clear();
+        redraw = true;
+    };
+    auto secondaryNode = [&](int node) {
+        return std::find_if(secondarySelection.begin(), secondarySelection.end(),
+                            [node](const auto& entry) { return entry.first == node; });
+    };
+    auto selectNode = [&](int node, bool group, bool extend) {
+        if ((scene.previewClip || previewSkin) && (selected!=node || extend)) closeClip();
+        if (extend && node < 0) return;
+        if (!extend) {
+            resetTrackSelection();
+            selected = node;
+            groupSelected = group;
+        } else {
+            selectedKeys.clear();
+            clearKeyEditTarget();
+            scene.previewKey.reset();
+            poseMode = false;
+            if (node == selected) {
+                if (secondarySelection.empty()) {
+                    selected = -1;
+                    groupSelected = false;
+                } else {
+                    std::tie(selected, groupSelected) = secondarySelection.back();
+                    secondarySelection.pop_back();
+                }
+            } else {
+                const auto previous = secondaryNode(node);
+                if (previous != secondarySelection.end()) {
+                    group = previous->second;
+                    secondarySelection.erase(previous);
+                }
+                if (selected >= 0) secondarySelection.emplace_back(selected, groupSelected);
+                selected = node;
+                groupSelected = group;
+            }
+        }
+        leaveMeshEdit();
+        if (scene.previewClip && !scene.previewClip->node.empty()) poseMode=true;
+        status.clear();
+    };
+    auto insertNode = [&](Object object) {
+        closeClip();
+        if (!validNewNodeName(object.name))
+            throw std::runtime_error("Enter a node name without spaces");
+        if (scene.objects.size() >= 0xffffff)
+            throw std::runtime_error("Scene node limit reached");
+        if (std::any_of(scene.objects.begin(), scene.objects.end(),
+            [&](const Object& mesh) { return mesh.matchesSidecarName(object.name); }))
+            throw std::runtime_error("A node already has that name");
+        renderer.prepareMesh(object);
+        auto before = scene.objects;
+        auto catalog=scene.images;
+        Scene::collectImages(catalog,object);
+        scene.objects.push_back(std::move(object));
+        resetTrackSelection();
+        if (catalog!=scene.images) {
+            scene.images.swap(catalog);
+            history.record(std::move(before),-1,{}, {}, {}, {}, {}, {},std::move(catalog));
+        } else history.record(std::move(before));
+        selected = static_cast<int>(scene.objects.size()) - 1;
+        groupSelected = false;
+        leaveMeshEdit();
+        status.clear();
+        redraw = true;
+    };
+    auto addCamera = [&](std::string name) {
+        const auto camera = previewCamera(scene, frame, nav);
+        Object node;
+        node.name = std::move(name);
+        node.poses = {inverseAffine(camera.view)};
+        node.cameraProjections = {camera.projection};
+        insertNode(std::move(node));
+    };
+    auto addLight = [&](Object node) {
+        if (std::count_if(scene.objects.begin(), scene.objects.end(),
+                [](const Object& o) { return o.light.has_value(); }) >= renderer.lightLimit())
+            throw std::runtime_error("Scene light limit reached");
+        insertNode(std::move(node));
+    };
+    auto addMaterial = [&](const std::string& name) {
+        if (name.empty() || name.find_first_of("\r\n\t") != std::string::npos || scene.materials.count(name))
+            throw std::runtime_error("Material name is empty or already in use");
+        history.record(scene.objects, -1, scene.materials);
+        scene.materials.emplace(name, Material::phong());
+        redraw = true;
+    };
+    auto assignMaterial = [&](Object& node, const std::string& name) {
+        if (node.batches.empty()) throw std::runtime_error("Select a mesh to assign a material");
+        if (!scene.materials.count(name)) throw std::runtime_error("Unknown material: " + name);
+        if (node.material == name) return;
+        history.record(scene.objects);
+        node.material = name;
+        node.shaderPath.clear();
+        node.shader.reset();
+        redraw = true;
+    };
+    enum class ChoiceMenu { add, newScene, material, baseProperty, msaa, textureSlots, textureImages, uvCorners };
+    ChoiceMenu choiceMenu = ChoiceMenu::add;
+    auto openMaterialHud = [&] {
+        if (selected < 0 || scene.objects[selected].batches.empty())
+            status = "Select a mesh to assign a material";
+        else if (scene.materials.empty()) status = "No materials in this project";
+        else if (!overlayFonts.hasFont()) status = "No HUD font available";
+        else {
+            std::vector<bitgui::NumericHudMenu::Row> rows;
+            for (const auto& entry : scene.materials) rows.emplace_back(entry.first);
+            transformMenu.emplace("Assign material", std::move(rows), "Up/Down choose   Enter assign   Esc cancel");
+            transformMenu->highlight(scene.objects[selected].material);
+            choiceMenu = ChoiceMenu::material;
+            placingClip = false;
+        }
+        redraw = true;
+    };
+    auto applyMeshEdit = [&](Object& node, const MeshPoint& offset, char axis = 0, float factor = 1) {
+        auto changed = node;
+        if (!editMeshPoints(changed, meshSelection, offset, axis, factor)) return false;
+        renderer.prepareMesh(changed);
+        node.batches.swap(changed.batches);
+        return true;
+    };
+    auto poseAtPlayhead = [&] {
+        if (scene.previewKey && scene.previewKey->first == selected &&
+            scene.previewKey->second.frame == frame) return scene.previewKey->second;
+        AnimationKey key;
+        if(scene.previewClip && !scene.previewClip->node.empty()) {
+            const auto& p=*scene.previewClip;
+            const auto& clip=scene.clips.at(p.clip);
+            key=sampleAnimation(clip.keys,(frame-p.start)*1000.0/scene.fps,clip.smooth);
+        } else key=sampleAnimation(scene.objects[selected].animation,frame);
+        key.frame = frame;
+        return key;
+    };
+    auto applyPose = [&](AnimationKey key, char mode, char axis, float amount) {
+        const int component = axis ? axis - 'x' : mode == 'r' ? 2 : 0;
+        if (mode == 'm') key.translate[component] += amount;
+        if (mode == 'r') key.rotate[component] += amount;
+        if (mode == 's') {
+            for (int i = 0; i < 3; ++i)
+                if (!axis || i == component) key.scale[i] *= amount;
+        }
+        for (int i = 0; i < 3; ++i)
+            if (!std::isfinite(key.translate[i]) || !std::isfinite(key.rotate[i]) ||
+                !std::isfinite(key.scale[i]) || key.scale[i] <= 0)
+                throw std::runtime_error("Pose values must be finite and scale must be positive");
+        scene.previewKey = std::make_pair(selected, key);
+    };
+    auto applyKeyboardTransform = [&](float amount) {
+        if (poseMode && !meshEdit) {
+            applyPose(poseAtPlayhead(), transformMode, rotationAxis, amount);
+            return;
+        }
+        const bool changed = transformMode == 'r' ? std::remainder(amount, 360.0f) != 0
+            : amount != (transformMode == 's' ? 1.0f : 0.0f);
+        if (!changed) return;
+        auto before = interactivePause ? std::vector<Object>{} : scene.objects;
+        if (meshEdit) {
+            const auto node = transformTarget();
+            if (node == scene.objects.end()) throw std::runtime_error("Selected mesh no longer exists");
+            MeshPoint offset{};
+            if (transformMode == 'm') offset[rotationAxis ? rotationAxis - 'x' : 0] = amount;
+            if (!applyMeshEdit(*node, offset, rotationAxis, transformMode == 's' ? amount : 1)) return;
+        } else {
+            transformNode(scene, rotationNode, transformMode, rotationAxis, amount);
+        }
+        if (!interactivePause) history.record(std::move(before));
+    };
+    auto setKey = [&] {
+        if (selected < 0 || meshEdit) {
+            status = "Select a node to add a key";
+            return;
+        }
+        const auto& node = scene.objects[selected];
+        const auto& name = node.sidecarName.empty() ? node.name : node.sidecarName;
+        if (name.empty() || name.find_first_of("\r\n\t") != std::string::npos) {
+            status = "Node name is incompatible with animation YAML";
+            return;
+        }
+        seek(frame);
+        auto key = poseAtPlayhead();
+        auto previousClips=scene.clips;
+        try {
+            const auto& p=*scene.previewClip;
+            if(frame<p.start) throw std::runtime_error("Key precedes the clip");
+            auto& keys=scene.clips.at(p.clip).keys;
+            key.frame=static_cast<int>(std::lround((frame-p.start)*1000.0/scene.fps));
+            auto at=std::lower_bound(keys.begin(),keys.end(),key.frame,[](const auto& k,int f){return k.frame<f;});
+            if(at!=keys.end() && at->frame==key.frame) {
+                key.interpolation = at->interpolation;
+                if (*at == key) { scene.previewKey.reset(); poseMode=true; return; }
+                *at=key;
+            }
+            else keys.insert(at,key);
+            scene.validateSequence();
+            history.record(scene.objects,-1,{}, {}, {},{},std::move(previousClips));
+            scene.previewKey.reset();poseMode=true;
+            status="Keyed "+p.clip;
+        } catch(const std::exception& error) {
+            scene.clips=std::move(previousClips);status=error.what();
+        }
+    };
+    auto changeSelectedKeys = [&](bool erase) {
+        if (selectedKeys.empty()) return false;
+        auto before = scene.objects;
+        for (int node : tracks) {
+            auto& keys = scene.objects[node].animation;
+            if (erase) {
+                keys.erase(std::remove_if(keys.begin(), keys.end(), [&](const auto& key) {
+                    return selectedKeys.count({node, key.frame}) != 0;
+                }), keys.end());
+            } else {
+                for (auto& key : keys) {
+                    if (!selectedKeys.count({node, key.frame})) continue;
+                    switch (key.interpolation) {
+                    case KeyInterpolation::linear: key.interpolation = KeyInterpolation::smooth; break;
+                    case KeyInterpolation::smooth: key.interpolation = KeyInterpolation::hold; break;
+                    case KeyInterpolation::hold: key.interpolation = KeyInterpolation::linear; break;
+                    }
+                    status = key.interpolation == KeyInterpolation::linear ? "Linear keys" :
+                             key.interpolation == KeyInterpolation::smooth ? "Smooth keys" : "Held keys";
+                }
+            }
+        }
+        history.record(std::move(before));
+        if (erase) { selectedKeys.clear(); status = "Deleted pose keys"; }
+        scene.previewKey.reset();
+        return true;
+    };
+    auto endTransform = [&](bool commit) {
+        snapDrag.marker.reset();
+        if (dragOriginalKey) {
+            if (!commit) scene.previewKey = poseBeforeDrag;
+            dragOriginalKey.reset();
+        } else if (transformDragging) {
+            const auto node = transformTarget();
+            if (node != scene.objects.end()) {
+                if (dragOriginalMesh) {
+                    if (!commit) node->batches.swap(dragOriginalMesh->batches);
+                    else if (meshDragChanged) {
+                        auto before = scene.objects;
+                        before[node - scene.objects.begin()].batches.swap(dragOriginalMesh->batches);
+                        history.record(std::move(before));
+                    }
+                } else if (!commit) node->poses.swap(dragOriginal);
+                else if (!interactivePause && node->poses != dragOriginal) {
+                    auto before = scene.objects;
+                    before[node - scene.objects.begin()].poses.swap(dragOriginal);
+                    history.record(std::move(before));
+                }
+            }
+        }
+        transformMode = rotationAxis = '\0';
+        transformButton = transformDragging = false;
+        dragOriginal.clear();
+        dragOriginalMesh.reset();
+        meshDragChanged = false;
+        status = scene.previewClip && poseMode && scene.previewKey ? "K to key the edited pose" : "";
+        redraw = true;
+    };
+    auto pauseCurrentRun = [&] {
+        run->clearRuleInput(frame);
+        const auto world = scene.worldPoses(frame, &run->localOffsets);
+        run->release(frame);
+        leaveMeshEdit();
+        panning = orbiting = false;
+        interactivePause = Clock::now();
+        for (size_t i = 0; i < scene.objects.size(); ++i) {
+            if (!run->canRepose(i)) continue;
+            auto& object = scene.objects[i];
+            pausedPoses.push_back({i, std::move(object.poses), world[i], run->localOffsets[i]});
+            object.poses = {world[i]};
+            run->localOffsets[i] = identityMatrix;
+        }
+        if (selected >= 0 && !run->canRepose(static_cast<size_t>(selected))) selected = -1;
+        groupSelected = false;
+        secondarySelection.clear();
+    };
+    auto stepHistory = [&](bool redo) {
+        closeClip();
+        stripSelection=-1;
+        if (transformMode) endTransform(false);
+        auto name = selected < 0 ? std::string{} : scene.objects[selected].name;
+        std::vector<std::pair<std::string, bool>> secondaryNames;
+        for (const auto& [node, group] : secondarySelection)
+            secondaryNames.emplace_back(scene.objects[node].name, group);
+        const bool wasPoseEditing = poseMode;
+        finishViewGesture();
+        panning = orbiting = false;
+        if (history.step(scene, nav, name, redo)) {
+            resetTrackSelection();
+            const auto it = std::find_if(scene.objects.begin(), scene.objects.end(),
+                [&](const Object& node) { return node.name == name; });
+            selected = name.empty() || it == scene.objects.end() ? -1 :
+                       static_cast<int>(it - scene.objects.begin());
+            if (selected < 0) {
+                groupSelected = false;
+                leaveMeshEdit();
+            } else {
+                poseMode = wasPoseEditing;
+                for (const auto& entry : secondaryNames) {
+                    const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
+                        [&](const Object& object) { return object.name == entry.first; });
+                    if (node != scene.objects.end() && node != it)
+                        secondarySelection.emplace_back(static_cast<int>(node - scene.objects.begin()), entry.second);
+                }
+            }
+            if (nav.focus && !nav.focus->node.empty() &&
+                std::none_of(scene.objects.begin(), scene.objects.end(),
+                    [&](const Object& node) { return node.name == nav.focus->node; }))
+                nav.focus.reset();
+            status = redo ? "Redid edit" : "Undid edit";
+        } else {
+            status = redo ? "Nothing to redo" : "Nothing to undo";
+        }
+        redraw = true;
+    };
+    auto usesAxisSteps = [&] {
+        return rotationAxis && (transformMode == 'm' || transformMode == 'r');
+    };
+    auto transformPrompt = [&] {
+        const char* label = transformMode == 'r' ? "Rotate" : transformMode == 'm' ? "Move" : "Scale";
+        status = std::string(label) + (rotationAxis ? std::string(" ") + rotationAxis : "") +
+                 ": " + rotationAngle + "_ | X/Y/Z axis";
+        if (usesAxisSteps()) {
+            status += transformMode == 'r' ? ", Left/Right turn, Up/Down double/halve " :
+                                             ", Left/Right move, Up/Down double/halve ";
+            status += bitgui::formatHudNumber(transformSteps[transformMode == 'r' ? 1 : 0]);
+        }
+        else status += ", Up/Down step";
+        status += ", Enter apply, or left-drag";
+        redraw = true;
+    };
+    auto chooseSceneDestination = [&] {
+        if (choosingSceneSave) return;
+        static int saveCode = saveAsDialog;
+        static const SDL_DialogFileFilter filter[] = {{"ToyFix scene", "toyfix"}};
+        const auto suggested = untitled ? fs::current_path() / "Untitled.toyfix" : path;
+        choosingSceneSave = true;
+        SDL_ShowSaveFileDialog(saveDialogResult, &saveCode, window, filter, 1, suggested.u8string().c_str());
+    };
+    auto save = [&](fs::path destination = {}) {
+        if (untitled && destination.empty()) throw std::runtime_error("Choose a project filename with Ctrl+S");
+        const bool saveAs = !destination.empty() &&
+            (untitled || !(fs::exists(destination) && fs::equivalent(path, destination)));
+        if (untitled && fs::exists(destination) && fs::equivalent(path, destination))
+            throw std::runtime_error("Choose a filename outside the source template");
+        if (!saveAs) destination = path;
+        app.captureWindow(window);
+        if (!saveAs && !isDirty()) {
+            workspaceRoot = fs::absolute(path).parent_path();
+            return;
+        }
+        scene.editor = editorState();
+        const auto tracksToSave = scene.animationTracks();
+        const auto materialTracksToSave = scene.materialTracks();
+        const bool animationChanged = savedMaterialClips != scene.sequence.materialClips || savedClips != scene.clips || tracksToSave != savedTracks || materialTracksToSave != savedMaterialTracks;
+        saveSceneBundle(scene, destination, tracksToSave, saveAs || animationChanged,
+                        recordSetLoaded && scene.recordSet != savedRecordSet,
+                        saveAs ? path : fs::path{});
+        if (saveAs) {
+            path = std::move(destination);
+            untitled = false;
+        }
+        workspaceRoot = fs::absolute(path).parent_path();
+        savedRecordSet=scene.recordSet;
+        savedClips = scene.clips;
+        savedMaterialClips = scene.sequence.materialClips;
+        savedTracks = tracksToSave;
+        savedMaterialTracks = materialTracksToSave;
+        savedEditor = scene.editor;
+        history.markSaved();
+        savedSamples = app.msaaSamples;
+        savedSnap = vertexSnap;
+        savedBounds = app.bounds;
+        status = "Saved " + path.filename().u8string();
+        redraw = true;
+    };
+    auto stopInlineEdit = [&] {
+        if (!inlineEdit) return;
+        SDL_StopTextInput(window);
+        inlineEdit.reset();
+        status.clear();
+        redraw = true;
+    };
+    auto startInlineEdit = [&](EditTarget target, std::string value, int at = 0, int row = -1,
+                               std::string material = {}) {
+        if (!overlayFonts.hasFont()) {
+            status = "A BDF font is required for inline editing";
+            redraw = true;
+            return;
+        }
+        if (target != EditTarget::clipName && !SDL_StartTextInput(window)) {
+            status = SDL_GetError();
+            redraw = true;
+            return;
+        }
+        const auto size = value.size();
+        inlineEdit = InlineEdit{std::move(value), size, target, at, row, std::move(material),
+                                target != EditTarget::name};
+        if (target != EditTarget::name) playing = false;
+        scrubbing = panning = orbiting = false;
+        status = target == EditTarget::name ? "Rename node | Enter confirm, Esc cancel" :
+            "Type an absolute frame | Enter confirm, Esc cancel";
+        redraw = true;
+    };
+    auto clipSource = [&](const std::string& name, int target) -> ClipPlacement {
+        if (scene.sequence.takes.count(name) || scene.sequence.materialClips.count(name)) return {name,{},0};
+        if (target<0) throw std::runtime_error("Select a target node");
+        const auto& node=scene.objects.at(target);
+        return {name,node.sidecarName.empty()?node.name:node.sidecarName,0};
+    };
+    auto createClip = [&](const std::string& name, const std::string& material = std::string{}) {
+        if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+            throw std::runtime_error("Use letters, digits, underscores or hyphens for a clip name");
+        if (scene.sequence.materialClips.count(name) || scene.clips.count(name) || scene.sequence.takes.count(name)) throw std::runtime_error("Clip name already exists");
+        if (!material.empty()) {
+            if (!scene.materials.count(material) || scene.materials.at(material).properties.empty())
+                throw std::runtime_error("Material has no editable properties");
+            history.record(scene.objects,-1,{}, {}, {},scene.sequence);
+            scene.sequence.materialClips.emplace(name, MaterialClip{material,{}});
+            openSource({name,{},0});
+            return;
+        }
+        auto source=clipSource(name,selected);
+        AnimationClip clip;
+        clip.owner=source.node;
+        clip.channels=7;
+        clip.keys.emplace_back();
+        history.record(scene.objects,-1,{}, {}, {}, {},scene.clips);
+        scene.clips.emplace(name,std::move(clip));
+        openSource(source);
+    };
+    auto currentClipChoice = [&]() -> const ClipChoice& {
+        return clipChoices.at(pressedClipRow.value_or(transformMenu->choiceIndex()));
+    };
+    auto chooseClip = [&](bool place, int at) {
+        const auto choice=currentClipChoice();
+        const auto& name=choice.name;
+        transformMenu.reset();
+        placingClip=false;
+        pressedClipRow.reset(); clipPress.reset(); clipDrop.reset();
+        try {
+            if (choice.kind==ClipKind::create || choice.kind==ClipKind::createMaterial) {
+                startInlineEdit(EditTarget::clipName, "", 0, -1, choice.kind==ClipKind::createMaterial ? scene.objects.at(choice.node).material : "");
+                status="Name the new clip | Enter create | Esc cancel";
+            } else if (choice.kind==ClipKind::skin) {
+                auto skin=skinClipRange(scene,choice);
+                if (place) {
+                    if (at+skin.lastFrame>last) throw std::runtime_error("Character clip exceeds the movie timeline");
+                    skin.firstFrame=at; skin.lastFrame+=at;
+                    history.record(scene.objects);
+                    scene.objects[choice.node].skinPlacement=skin;
+                    refreshTracks();
+                    auto placed = std::find_if(strips.begin(), strips.end(), [&](const TimelineStrip& strip) {
+                        return strip.source == StripSource::skin && strip.index == choice.node;
+                    });
+                    if (placed != strips.end()) stripSelection = static_cast<int>(placed - strips.begin());
+                    status="Placed "+name;
+                } else {
+                    arrangementFrame=frame; arrangementView=timelineView;
+                    previewSkin=skin; previewSkinNode=choice.node; trackScroll=0;
+                    timelineView.first=0; timelineView.span=std::min(last,std::max(1,skin.lastFrame));
+                    refreshTracks(); seek(0); status="CLIP | "+name+" | Esc movie";
+                }
+            } else if (place) placeClip(name,choice.node,at);
+            else openSource(clipSource(name,choice.node));
+        } catch (const std::exception& error) { status=error.what(); }
+        redraw=true;
+    };
+    auto editFrameNumber = [&](EditTarget target, int at, int row = -1, std::string material = {}) {
+        startInlineEdit(target, std::to_string(scene.start + at), at, row, std::move(material));
+    };
+    auto changeClipKeys = [&](MaterialKeys keys) {
+        auto& clip = *activeMaterialClip();
+        if (keys == clip.keys) return;
+        auto before = scene.sequence;
+        clip.keys.swap(keys);
+        try { scene.validateSequence(); }
+        catch (...) { clip.keys.swap(keys); throw; }
+        history.record(scene.objects,-1,{}, {}, {},std::move(before));
+        scene.syncSequenceMaterials();
+        redraw = true;
+    };
+    auto retimeProperty = [&](int from, int to) {
+        if (from == to) return;
+        auto keys = activeMaterialClip()->keys;
+        const auto property = activeProperty();
+        if (to < 0 || to > last || !keys.count(from) || !keys.at(from).count(property)) return;
+        if (keys[to].count(property)) throw std::runtime_error("Property already keyed at that frame");
+        keys[to][property] = keys.at(from).at(property);
+        keys.at(from).erase(property);
+        if (keys.at(from).empty()) keys.erase(from);
+        changeClipKeys(std::move(keys));
+        seek(to);
+    };
+    auto changeMaterialProperty = [&](const std::string& name, const std::string& property,
+                                      MaterialValue value, std::optional<int> at) {
+        auto found = scene.materials.find(name);
+        if (found == scene.materials.end()) throw std::runtime_error("Unknown material: " + name);
+        auto material = found->second;
+        value.image=material.imageSlot(property);
+        if (value.image) validateImageId(scene.images,value.values[0]);
+        if (at && activeMaterialClip()) {
+            auto& clip = *activeMaterialClip();
+            if (clip.material != name) throw std::runtime_error("Clip targets a different material");
+            material.setProperty(property,value);
+            auto keys = clip.keys;
+            keys[*at][property] = value;
+            changeClipKeys(std::move(keys));
+            return;
+        }
+        material.setProperty(property, value, at);
+        if (material.properties != found->second.properties || material.keys != found->second.keys) {
+            history.record(scene.objects, -1, scene.materials);
+            found->second = std::move(material);
+            redraw = true;
+        }
+    };
+    auto formatMaterialValue = [](const MaterialValue& value) {
+        std::string formatted;
+        for (int i = 0; i < value.components; ++i) {
+            if (i) formatted += ", ";
+            char number[32];
+            const auto result = std::to_chars(number, number + sizeof(number), value.values[i]);
+            formatted.append(number, result.ptr);
+        }
+        return formatted;
+    };
+    auto materialKeysForEdit = [&](const std::string& name) -> const MaterialKeys& {
+        if (auto clip = activeMaterialClip()) return clip->keys;
+        return scene.materials.at(name).keys;
+    };
+    auto loadMaterialValue = [&](const std::string& property, const MaterialValue& value) {
+        auto& edit = *inlineEdit;
+        edit.property = property;
+        edit.components = value.components;
+        edit.text = formatMaterialValue(value);
+        edit.caret = edit.text.size();
+        edit.replaceOnInput = true;
+        status = property + (value.components >= 3 ? " | Tab color picker" : "") + " | Enter confirm, Esc cancel";
+        if (edit.frame>=0 && !activeMaterialClip() && materialKeysForEdit(edit.material).at(edit.frame).size() > 1)
+            status += ", Up/Down choose property";
+        redraw = true;
+    };
+    auto editMaterialValue = [&](const MaterialKeySelection& selection) {
+        const auto& key = materialKeysForEdit(selection.material).at(selection.frame);
+        if (key.empty()) return;
+        startInlineEdit(EditTarget::materialValue, {}, selection.frame, selection.row, selection.material);
+        if (inlineEdit) {
+            const auto property = activeMaterialClip() ? activeProperty() : key.begin()->first;
+            loadMaterialValue(property,key.at(property));
+        }
+    };
+    auto cycleMaterialProperty = [&](bool next) {
+        const auto& edit = *inlineEdit;
+        if (edit.frame<0 || activeMaterialClip()) return;
+        const auto& key = materialKeysForEdit(edit.material).at(edit.frame);
+        if (key.size() < 2) return;
+        auto property = key.find(edit.property);
+        if (next) {
+            if (++property == key.end()) property = key.begin();
+        } else {
+            if (property == key.begin()) property = key.end();
+            --property;
+        }
+        loadMaterialValue(property->first, property->second);
+    };
+    auto readMaterialValue = [&]() -> std::optional<MaterialValue> {
+        const auto& edit = *inlineEdit;
+        auto value = scene.materials.at(edit.material).properties.at(edit.property);
+        auto text = edit.text;
+        std::replace(text.begin(), text.end(), ',', ' ');
+        std::istringstream input(text);
+        input.imbue(std::locale::classic());
+        const auto invalid = [&] {
+            status = "Enter " + std::to_string(value.components) + " numeric component" +
+                (value.components == 1 ? "" : "s");
+            redraw = true;
+        };
+        for (int i = 0; i < value.components; ++i) {
+            if (!(input >> value.values[i]) || !std::isfinite(value.values[i])) { invalid(); return {}; }
+        }
+        if (!(input >> std::ws).eof()) { invalid(); return {}; }
+        return value;
+    };
+    auto openColorPicker = [&] {
+        if (auto value = readMaterialValue()) {
+            inlineEdit->picker.emplace(bitgui::PickerValue{value->components, value->values}, scene.palette);
+            status = "M HSV/RGB | Arrows adjust | Space use swatch, S store, Del clear | Enter apply";
+            redraw = true;
+        }
+    };
+    auto confirmMaterialValue = [&] {
+        auto& edit = *inlineEdit;
+        auto value = edit.picker ? std::optional<MaterialValue>(MaterialValue{edit.picker->value.components, edit.picker->value.values}) : readMaterialValue();
+        if (!value) return;
+        try {
+            changeMaterialProperty(edit.material, edit.property, *value, edit.frame<0 ? std::nullopt : std::optional<int>(edit.frame));
+        } catch (const std::exception& error) {
+            status = error.what();
+            redraw = true;
+            return;
+        }
+        const auto property = edit.property;
+        stopInlineEdit();
+        status = "Updated " + property + " | E edit value";
+    };
+    auto setSwatch = [&](size_t slot, std::optional<Swatch> color) {
+        if (scene.palette.at(slot)==color) return;
+        history.recordPalette(scene);
+        scene.palette[slot]=color;
+        redraw=true;
+    };
+    auto pickerAction = [&](bitgui::ColorPicker::Action action) {
+        const auto& picker=*inlineEdit->picker;
+        if (action==bitgui::ColorPicker::Action::apply) confirmMaterialValue();
+        else if (action==bitgui::ColorPicker::Action::store) {
+            auto color=picker.value.values;
+            if (picker.value.components==3) color[3]=1;
+            setSwatch(picker.slot,color);
+        } else if (action==bitgui::ColorPicker::Action::clear) setSwatch(picker.slot,{});
+    };
+    std::string textureMaterial, textureSlot;
+    std::optional<int> textureFrame;
+    std::vector<int> textureIds;
+    std::vector<std::string> textureSlots;
+    auto addImage = [&](const fs::path& input) {
+        auto catalog=scene.images;
+        const int id=registerImagePath(catalog,input);
+        if (scene.images.count(id)) return id;
+        renderer.prepareTexture(catalog.at(id));
+        history.recordImages(scene);
+        scene.images.swap(catalog);
+        redraw=true;
+        return id;
+    };
+    auto imageLabel = [&](int id) -> std::string {
+        if (!id) return "Default";
+        if (id==-1) return "None";
+        auto it=scene.images.find(id);
+        return std::to_string(id)+"  "+(it==scene.images.end() ? "Missing image" : it->second.filename().u8string());
+    };
+    auto chooseImage = [&] {
+        textureIds={0,-1};
+        for (const auto& entry : scene.images) textureIds.push_back(entry.first);
+        std::vector<bitgui::NumericHudMenu::Row> rows;
+        for (int id : textureIds) rows.emplace_back(imageLabel(id));
+        rows.emplace_back("Register image...");
+        auto& mat=scene.materials.at(textureMaterial);
+        auto value=mat.properties.at(textureSlot);
+        if (textureFrame && activeMaterialClip()) {
+            auto keys=sampleMaterialKeys(activeMaterialClip()->keys,*textureFrame);
+            if (keys.count(textureSlot)) value=keys.at(textureSlot);
+        }
+        transformMenu.emplace(textureSlot,std::move(rows),"Up/Down choose   Enter assign   Esc cancel");
+        transformMenu->highlight(imageLabel(int(value.values[0])));
+        choiceMenu=ChoiceMenu::textureImages;
+        placingClip=false;
+        redraw=true;
+    };
+    auto openTextureSlots = [&] {
+        textureFrame.reset();
+        if (selected<0 || scene.objects[selected].batches.empty() ||
+            !scene.materials.count(scene.objects[selected].material)) {
+            status="Assign a project material to the active mesh first"; return;
+        }
+        textureMaterial=scene.objects[selected].material;
+        const auto& mat=scene.materials.at(textureMaterial);
+        textureSlots.clear();
+        if (mat.shaderPath.empty()) textureSlots.assign(phongMaps.begin(),phongMaps.end());
+        else for (const auto& [name,value] : mat.properties)
+            if (name.rfind("toyfixImage_",0)==0) textureSlots.push_back(name);
+        if (textureSlots.empty()) { status="This shader has no image inputs"; return; }
+        std::vector<bitgui::NumericHudMenu::Row> rows;
+        for (const auto& slot : textureSlots)
+            rows.emplace_back(slot+"   "+imageLabel(int(mat.properties.at(slot).values[0])));
+        transformMenu.emplace("Material textures",std::move(rows),"Up/Down choose   Enter edit   Esc cancel");
+        choiceMenu=ChoiceMenu::textureSlots;
+        placingClip=false;
+    };
+    auto editClipProperty = [&](bool insert) {
+        auto& clip = *activeMaterialClip();
+        const auto property = activeProperty();
+        if (property.empty()) return;
+        if (scene.materials.at(clip.material).imageSlot(property)) {
+            if (!insert && (!clip.keys.count(frame) || !clip.keys.at(frame).count(property))) {
+                status="Press K to key this texture slot"; return;
+            }
+            textureFrame=frame;
+            textureMaterial=clip.material;
+            textureSlot=property;
+            chooseImage();
+            return;
+        }
+        if (!clip.keys.count(frame) || !clip.keys.at(frame).count(property)) {
+            if (!insert) { status="Press K to key this property"; return; }
+            auto value = scene.materials.at(clip.material).sampleForSceneFrame(frame).at(property);
+            startInlineEdit(EditTarget::materialValue,{},frame,propertyRow-trackScroll,clip.material);
+            if (inlineEdit) loadMaterialValue(property,value);
+            return;
+        }
+        editMaterialValue({clip.material,frame,propertyRow-trackScroll});
+    };
+    using CornerAddress = std::pair<size_t,size_t>;
+    std::vector<CornerAddress> uvCorners;
+    CornerAddress uvCorner;
+    auto uvTile=[](int width,int height) {
+        int side=std::max(1,std::min({220,width-24,height/2-36}));
+        return Viewport{(width-side)/2,height/2+22,side,side};
+    };
+    auto setUv = [&](int node, CornerAddress address, float u, float v) {
+        if (!std::isfinite(u) || !std::isfinite(v)) throw std::runtime_error("Expected finite U and V");
+        auto changed=scene.objects.at(node);
+        auto& corner=changed.batches.at(address.first).vertices.at(address.second);
+        if (corner.uv[0]==u && corner.uv[1]==v) return;
+        corner.uv[0]=u;
+        corner.uv[1]=v;
+        renderer.prepareMesh(changed);
+        history.record(scene.objects);
+        scene.objects[node]=std::move(changed);
+        redraw=true;
+    };
+    auto openUvCorners = [&] {
+        if (meshSelection.empty()) { status="Select vertices to edit UVs"; redraw=true; return; }
+        uvCorners.clear();
+        std::vector<bitgui::NumericHudMenu::Row> rows;
+        const auto& batches=scene.objects.at(selected).batches;
+        for (size_t b=0;b<batches.size();++b) {
+            int face=0;
+            batches[b].eachFace([&](size_t offset,int count) {
+                ++face;
+                for (int c=0;c<count;++c) {
+                    const auto& vertex=batches[b].vertices[offset+c];
+                    if (!meshSelection.count(vertex.point)) continue;
+                    uvCorners.emplace_back(b,offset+c);
+                    rows.emplace_back("Batch "+std::to_string(b+1)+" face "+std::to_string(face)+" corner "+
+                        std::to_string(c+1)+"   "+bitgui::formatHudNumber(vertex.uv[0])+", "+bitgui::formatHudNumber(vertex.uv[1]));
+                }
+            });
+        }
+        if (rows.empty()) return;
+        choiceMenu=ChoiceMenu::uvCorners;
+        placingClip=false;
+        transformMenu.emplace("Vertex UVs",std::move(rows),"Up/Down choose corner   Enter edit   Esc close");
+        redraw=true;
+    };
+    auto confirmObjectChoice = [&] {
+        if (choiceMenu == ChoiceMenu::msaa) {
+            app.msaaSamples = renderer.msaa.select(renderer.msaa.supported().at(transformMenu->choiceIndex()));
+            status = "MSAA " + sampleLabel(app.msaaSamples);
+            transformMenu.reset();
+            redraw = true;
+            return;
+        }
+        const auto row=transformMenu->choiceIndex();
+        const std::string kind(transformMenu->choice());
+        transformMenu.reset();
+        if (choiceMenu == ChoiceMenu::newScene) {
+            nextScene = newDocument(kind == "Zombie" ? "zombie" : kind == "Stool" ? "studio-stool" : "empty");
+            running = false;
+            return;
+        }
+        try {
+            if (choiceMenu == ChoiceMenu::uvCorners) {
+                uvCorner=uvCorners.at(row);
+                const auto& vertex=scene.objects.at(selected).batches.at(uvCorner.first).vertices.at(uvCorner.second);
+                startInlineEdit(EditTarget::uv,bitgui::formatHudNumber(vertex.uv[0])+", "+bitgui::formatHudNumber(vertex.uv[1]));
+                status="Click tile to place UV, or type U, V | Enter apply   Esc cancel";
+                return;
+            }
+            if (choiceMenu == ChoiceMenu::baseProperty) {
+                const auto& material=scene.objects.at(selected).material;
+                startInlineEdit(EditTarget::materialValue,{},-1,-1,material);
+                if(inlineEdit) loadMaterialValue(kind,scene.materials.at(material).properties.at(kind));
+                return;
+            }
+            if (choiceMenu == ChoiceMenu::textureSlots) {
+                textureSlot=textureSlots.at(row);
+                chooseImage();
+                return;
+            }
+            if (choiceMenu == ChoiceMenu::textureImages) {
+                if (row==textureIds.size()) {
+                    static int code=imageDialog;
+                    static SDL_DialogFileFilter filters[]={{"Texture images","png;jpg;jpeg;ppm"}};
+                    SDL_ShowOpenFileDialog(dialogResult,&code,window,filters,1,nullptr,false);
+                } else changeMaterialProperty(textureMaterial,textureSlot,{1,{float(textureIds.at(row))}},textureFrame);
+                return;
+            }
+            if (choiceMenu == ChoiceMenu::material) {
+                if (selected < 0) throw std::runtime_error("Select a mesh to assign a material");
+                assignMaterial(scene.objects[selected], kind);
+                status = "Assigned " + kind;
+                return;
+            }
+            if (std::find(primitiveNames.begin(), primitiveNames.end(), kind) != primitiveNames.end()) {
+                insertNode(makePrimitive(scene, kind, selected, {1, kind == "Torus" ? .3f : 1, 1}));
+                return;
+            }
+            if (kind == "Import FBX...") {
+                static int code = sceneDialog;
+                static const SDL_DialogFileFilter filters[] = {{"FBX scene", "fbx"}};
+                SDL_ShowOpenFileDialog(dialogResult, &code, window, filters, 1, nullptr, false);
+                return;
+            }
+            std::string name = kind;
+            auto used = [&] {
+                if (kind == "Material") return scene.materials.count(name) != 0;
+                return std::any_of(scene.objects.begin(), scene.objects.end(),
+                    [&](const Object& object) { return object.matchesSidecarName(name); });
+            };
+            for (int i = 2; used(); ++i) name = kind + "_" + std::to_string(i);
+            if (kind == "Material") { addMaterial(name); status = "Created " + name; return; }
+            if (kind == "Camera") { addCamera(name); return; }
+            Object node;
+            node.name = name;
+            node.poses = {identityMatrix};
+            if (kind == "Empty") { node.parent = selected; insertNode(std::move(node)); return; }
+            auto& light = node.light.emplace();
+            if (kind == "Directional") light.kind = LightKind::directional;
+            if (kind == "Spot") light.kind = LightKind::spot;
+            if (kind == "Area") light.kind = LightKind::area;
+            node.poses[0][13] = 2;
+            node.poses[0][14] = 2;
+            addLight(std::move(node));
+        } catch (const std::exception& error) { status = error.what(); }
+        redraw = true;
+    };
+    auto selectMaterialKey = [&](const std::string& name, int at, int row) {
+        selectedMaterialKey = MaterialKeySelection{name, at, row};
+        editSelectedKey = [&, name, at, row] {
+            editFrameNumber(EditTarget::materialKey, at, row, name);
+        };
+    };
+    auto selectCameraCut = [&](int at) {
+        editSelectedKey = [&, at] { editFrameNumber(EditTarget::cameraCut, at); };
+    };
+    auto moveMaterialKey = [&](const std::string& name, int from, int to) {
+        auto& keys = scene.materials.at(name).keys;
+        history.record(scene.objects, -1, scene.materials);
+        auto key = keys.extract(from);
+        key.key() = to;
+        keys.insert(std::move(key));
+    };
+    auto moveCameraCut = [&](int from, int to) {
+        auto& cuts = scene.cameraCuts;
+        history.record(scene.objects, -1, {}, cuts);
+        auto key = cuts.extract(from);
+        key.key() = to;
+        cuts.insert(std::move(key));
+    };
+    auto movePoseKeys = [&](int offset) {
+        auto before = scene.objects;
+        KeySelection moved;
+        for (int node : tracks) {
+            auto& keys = scene.objects[node].animation;
+            for (auto& key : keys) {
+                if (!selectedKeys.count({node, key.frame})) continue;
+                key.frame += offset;
+                moved.emplace(node, key.frame);
+            }
+            std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
+        }
+        selectedKeys = std::move(moved);
+        history.record(std::move(before));
+    };
+    auto setRenderRange = [&](const RenderRange& range) {
+        if (!(range == scene.renderRange)) {
+            history.record(scene.objects, -1, {}, {}, scene.renderRange);
+            scene.renderRange = range;
+        }
+        status = "Render frames " + std::to_string(scene.start + range.first) + " to " +
+            std::to_string(scene.start + range.last);
+        redraw = true;
+    };
+    auto confirmFrameEdit = [&] {
+        const auto& edit = *inlineEdit;
+        int absolute;
+        const auto parsed = std::from_chars(edit.text.data(), edit.text.data() + edit.text.size(), absolute);
+        if (parsed.ec != std::errc{} || parsed.ptr != edit.text.data() + edit.text.size() ||
+            absolute < scene.start || absolute > scene.end) {
+            status = "Enter a frame from " + std::to_string(scene.start) + " to " + std::to_string(scene.end);
+            redraw = true;
+            return;
+        }
+        const int at = absolute - scene.start;
+        if (at == edit.frame) { stopInlineEdit(); return; }
+
+        switch (edit.target) {
+        case EditTarget::rangeStart:
+        case EditTarget::rangeEnd: {
+            auto range = scene.renderRange;
+            (edit.target == EditTarget::rangeStart ? range.first : range.last) = at;
+            if (range.first > range.last) {
+                status = "Render start must be at or before render end";
+                redraw = true;
+                return;
+            }
+            stopInlineEdit();
+            setRenderRange(range);
+            return;
+        }
+        case EditTarget::poseKey:
+            if (!canMovePoseKeys(scene, selectedKeys, at - edit.frame, last)) {
+                status = "Keys would collide or leave the scene range";
+                redraw = true;
+                return;
+            }
+            movePoseKeys(at - edit.frame);
+            break;
+        case EditTarget::materialKey: {
+            auto& keys = scene.materials.at(edit.material).keys;
+            if (keys.count(at)) {
+                status = "A material key already exists at that frame";
+                redraw = true;
+                return;
+            }
+            moveMaterialKey(edit.material, edit.frame, at);
+            break;
+        }
+        case EditTarget::cameraCut: {
+            auto& cuts = scene.cameraCuts;
+            if (cuts.count(at)) {
+                status = "A camera cut already exists at that frame";
+                redraw = true;
+                return;
+            }
+            moveCameraCut(edit.frame, at);
+            break;
+        }
+        case EditTarget::uv:
+        case EditTarget::clipName:
+        case EditTarget::name:
+        case EditTarget::materialValue:
+            return;
+        }
+        stopInlineEdit();
+        seek(at);
+        status = "Moved to frame " + std::to_string(absolute);
+    };
+    auto confirmNameEdit = [&] {
+        auto& node = scene.objects[selected];
+        const auto& name = inlineEdit->text;
+        if (name.find_first_not_of(" \t") == std::string::npos) {
+            status = "Enter a node name";
+        } else if (name == node.name) {
+            stopInlineEdit();
+        } else if (!validNewNodeName(name)) {
+            status = "Node names cannot contain spaces";
+        } else if (std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& other) {
+            return &other != &node && other.matchesSidecarName(name);
+        })) {
+            status = "That node name is already in use";
+        } else {
+            auto before = scene.objects;
+            if (node.sidecarName.empty()) node.sidecarName = node.name;
+            else if (name == node.sidecarName) node.sidecarName.clear();
+            if (nav.focus && nav.focus->node == node.name) nav.focus->node = name;
+            auto cuts = scene.cameraCuts;
+            if (node.isCamera())
+                for (auto& cut : scene.cameraCuts)
+                    if (cut.second == node.name) cut.second = name;
+            node.name = name;
+            history.record(std::move(before), selected, {}, std::move(cuts));
+            stopInlineEdit();
+        }
+        redraw = true;
+    };
+    auto browseFolder = [&](const fs::path& folder, bool setRoot) {
+        try {
+            bitgui::WorkspaceNavigator listing;
+            listing.read(folder, [](const fs::path& item) {
+                return SDL_strcasecmp(item.extension().u8string().c_str(), ".toyfix") == 0 || isFbxFile(item);
+            });
+            files = std::move(listing);
+            navigator.emplace();
+            navigator->refresh(files->model());
+            if (setRoot) workspaceRoot = files->folder();
+            fileSearch = false;
+            SDL_StopTextInput(window);
+            status = "Workspace: " + workspaceRoot.u8string();
+            return true;
+        } catch (const std::exception& error) {
+            status = error.what();
+            return false;
+        }
+    };
+    auto openNavigator = [&](bool workspace = false) {
+        if (navigator) return true;
+        if (!overlayFonts.hasFont()) {
+            status = "No overlay font for the scene navigator";
+            redraw = true;
+            return false;
+        }
+        if (!workspace && !SDL_StartTextInput(window)) {
+            status = SDL_GetError();
+            redraw = true;
+            return false;
+        }
+        if (workspace) {
+            redraw = true;
+            if (!browseFolder(workspaceRoot, false)) return false;
+        } else {
+            navigator.emplace();
+            const auto remembered = std::find_if(scene.objects.begin(), scene.objects.end(),
+                [&](const Object& object) { return object.name == lastNavigatorNode; });
+            const int highlight = selected >= 0 || remembered == scene.objects.end() ? selected :
+                static_cast<int>(remembered - scene.objects.begin());
+            navigator->refresh(navigatorModel(scene), highlight);
+        }
+        objectKeys = visualKeys = false;
+        viewKeys.clear();
+        scrubbing = panning = orbiting = false;
+        redraw = true;
+        return true;
+    };
+    auto closeNavigator = [&] {
+        if (!navigator) return;
+        const int highlighted = navigator->current();
+        if (!files && highlighted >= 0) lastNavigatorNode = scene.objects[highlighted].name;
+        if (!files && !navigator->searchQuery().empty()) lastSearchNode = highlighted;
+        files.reset();
+        fileSearch = false;
+        SDL_StopTextInput(window);
+        navigator.reset();
+        redraw = true;
+    };
+    auto rememberNodeSearch = [&] {
+        if (navigator->searchQuery().empty()) return;
+        lastNodeSearch = navigator->searchQuery();
+        lastSearchNode = navigator->current();
+    };
+    auto continueNodeSearch = [&](int direction) {
+        if (lastNodeSearch.empty()) return;
+        const int from = navigator && !navigator->searchQuery().empty()
+            ? navigator->current() : lastSearchNode;
+        if (!openNavigator()) return;
+        navigator->findNext(navigatorModel(scene), lastNodeSearch, from, direction);
+        lastSearchNode = navigator->current();
+        redraw = true;
+    };
+    auto finishSwitch = [&](DocumentRequest request) {
+        if (request.chooseTemplate) {
+            choiceMenu = ChoiceMenu::newScene;
+            placingClip = recordHud = false;
+            transformMenu.emplace("New scene", std::vector<bitgui::NumericHudMenu::Row>{{"Empty scene"}, {"Stool"}, {"Zombie"}},
+                                  "Up/Down choose   Enter open   Esc cancel");
+            redraw = true;
+        } else {
+            nextScene = std::move(request);
+            running = false;
+        }
+    };
+    auto switchDocument = [&](DocumentRequest request) {
+        if (choosingSceneSave) return;
+        closeNavigator();
+        if (transformMenu) {
+            recordHud=false;
+            transformMenu.reset();
+            redraw = true;
+        }
+        rangeDrag.reset();
+        timelinePanX.reset();
+        stopInlineEdit();
+        if (transformMode) endTransform(false);
+        app.captureWindow(window);
+        if (isDirty()) {
+            const SDL_MessageBoxButtonData buttons[] = {
+                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Save"},
+                {0, 2, "Discard"},
+                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}
+            };
+            const SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING, window, "Unsaved scene",
+                                         "Save changes before continuing?", 3, buttons, &dialogColors};
+            int choice = 0;
+            if (!SDL_ShowMessageBox(&box, &choice) || choice == 0) return;
+            if (choice == 2) { finishSwitch(std::move(request)); return; }
+            if (untitled) {
+                switchAfterSave = std::move(request);
+                chooseSceneDestination();
+                return;
+            } else {
+                try { save(); }
+                catch (const std::exception& error) {
+                    status = error.what();
+                    redraw = true;
+                    return;
+                }
+            }
+        }
+        finishSwitch(std::move(request));
+    };
+    auto restartInteractive = [&] {
+        const bool recording = run->recordingTake() || run->recordingRagdoll();
+        if (run->recordedTake() || (run->recordingRagdoll() && run->skinOverride())) {
+            const SDL_MessageBoxButtonData buttons[] = {
+                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+                {0, 1, "Restart"}
+            };
+            const SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING, window, "Restart Interactive run",
+                                         "Discard the unbaked recording and restart?", 2, buttons, &dialogColors};
+            int choice = 0;
+            const auto before = Clock::now();
+            const bool confirmed = SDL_ShowMessageBox(&box, &choice) && choice == 1;
+            if (!interactivePause) {
+                const auto elapsed = Clock::now() - before;
+                start += elapsed;
+                runStart += elapsed;
+                run->resumeClock(elapsed);
+            }
+            if (!confirmed) return;
+        }
+        if (transformMode) endTransform(false);
+        // Give the replacement run the authored data while keeping the paused run recoverable.
+        for (auto& entry : pausedPoses) scene.objects[entry.node].poses.swap(entry.authored);
+        try {
+            auto next = std::make_unique<InteractiveRun>(renderer, path, editFrame, physicsOverride, recording, projectScript.get());
+            run = std::move(next);
+        } catch (const std::exception& error) {
+            for (auto& entry : pausedPoses) scene.objects[entry.node].poses.swap(entry.authored);
+            status = error.what();
+            redraw = true;
+            return;
+        }
+#ifdef TOYFIX_WITH_SCHEME
+        scheme.event("interactive-start", "restart");
+#endif
+        pausedPoses.clear();
+        interactivePause.reset();
+        frame = startFrame = editFrame;
+        playing = editPlaying;
+        start = runStart = Clock::now();
+        lastRunFrame = -1;
+        selected = editSelection;
+        groupSelected = editGroup;
+        secondarySelection = editSecondary;
+        panning = orbiting = false;
+        physicsProbe.clear();
+        status = "Interactive run restarted";
+        redraw = true;
+    };
+    auto setCameraCut = [&](int at, const std::string& name) {
+        if (!name.empty() &&
+            std::none_of(scene.objects.begin(), scene.objects.end(), [&](const Object& node) {
+                return node.name == name && node.isCamera();
+            })) throw std::runtime_error("Unknown camera: " + name);
+        auto cuts = scene.cameraCuts;
+        if (name.empty()) cuts.erase(at);
+        else cuts[at] = name;
+        if (cuts == scene.cameraCuts) return;
+        history.record(scene.objects, -1, {}, scene.cameraCuts);
+        scene.cameraCuts.swap(cuts);
+        status = name.empty() ? "Removed camera cut" : "Camera cut: " + name;
+        redraw = true;
+    };
+    auto setMaterialShader = [&](const std::string& name, const fs::path& shader) {
+        auto found = scene.materials.find(name);
+        if (found == scene.materials.end()) throw std::runtime_error("Unknown material: " + name);
+        if (found->second.shaderPath == shader) return;
+        auto next = found->second.withShader(shader, shader.empty() ? nullptr : renderer.loadEffect(shader));
+        auto checkProperties = [&](const MaterialKeys& keys) {
+            for (const auto& [at,values] : keys) for (const auto& [property,value] : values)
+                if (!next.properties.count(property) || next.propertyComponents(property) != value.components)
+                    throw std::runtime_error("Shader lacks animated property "+property+" on "+name);
+        };
+        for (const auto& entry : scene.sequence.materialClips)
+            if (entry.second.material == name) checkProperties(entry.second.keys);
+        for (const auto& entry : scene.sequence.takes)
+            if (auto it = entry.second->drivers.find(name); it != entry.second->drivers.end()) checkProperties(it->second.values);
+        history.record(scene.objects, -1, scene.materials);
+        found->second = std::move(next);
+        redraw = true;
+    };
+    auto applyShaderToSelection = [&](const fs::path& shader) {
+        if (meshEdit) throw std::invalid_argument("Leave vertex edit mode to assign a shader");
+        if (selected < 0 || groupSelected || scene.objects[selected].batches.empty())
+            throw std::invalid_argument("Select a mesh to assign a shader");
+        auto& object = scene.objects[selected];
+        status.clear();
+        if (!object.material.empty()) {
+            setMaterialShader(object.material, shader);
+            const auto uses = scene.materialUseCount(object.material);
+            status = "Material: " + object.material + " | " + std::to_string(uses) +
+                (uses == 1 ? " mesh" : " meshes");
+        } else if (object.shaderPath != shader) {
+            auto before = scene.objects;
+            renderer.assign(object, shader);
+            history.record(std::move(before));
+        }
+        redraw = true;
+    };
+    auto assign = [&](const fs::path& path) {
+        try { applyShaderToSelection(path); }
+        catch (const std::invalid_argument& error) {
+            status = error.what();
+            redraw = true;
+        } catch (const std::exception& error) {
+            status = "Shader error";
+            redraw = true;
+            showErrorBox(window, "ToyFix shader", error.what());
+        }
+    };
+
+    auto advancePreview = [&] {
+        if (interactivePause) return std::max(0, lastRunFrame);
+        if (run && run->tick(scene, frame, playing)) redraw = true;
+        const auto simulatedFrame = run ? run->animationFrame() : std::nullopt;
+        if (simulatedFrame) {
+            const int target = static_cast<int>(*simulatedFrame);
+            redraw |= target != frame;
+            frame = target;
+            if (frame == last) playing = false;
+        } else if (playing) {
+            const double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
+            const double next = std::min<double>(last + 1, startFrame + elapsed * scene.fps);
+            if (next >= last + 1) playing = false;
+            const int target = std::min(last, static_cast<int>(next));
+            redraw = redraw || target != frame || !playing;
+            frame = target;
+        }
+        const int runFrame = run && run->animated() ? static_cast<int>(std::min(
+            std::chrono::duration<double>(Clock::now() - runStart).count() * scene.fps,
+            static_cast<double>(std::numeric_limits<int>::max() - 1))) : 0;
+        if (run && run->animated() && runFrame != lastRunFrame) redraw = true;
+        return runFrame;
+    };
+#ifdef __ANDROID__
+    using bitgui::NavigationTool;
+    NavigationTool penTool = NavigationTool::select;
+    struct ToolPress { SDL_MouseID pointer; int x, y; bool drag; };
+    std::optional<ToolPress> toolPress;
+    auto showPenTools = [&] {
+        return !interactive && !renderView && !navigator && !transformMenu && !inlineEdit &&
+               !projectNotes && !console.open && !transformMode;
+    };
+#endif
+    auto present = [&](int runFrame) {
+        int width = 0, height = 0;
+        must(SDL_GetWindowSizeInPixels(window, &width, &height));
+        if (width < 1 || height < 1 || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
+            return;
+        lastRunFrame = runFrame;
+        refreshTracks();
+        const int displayBar = interactive ? 0 : timelineBar(height);
+        const auto displayView = interactive || renderView ? fit(scene, width, height, 0) :
+            Viewport{0, 0, width, height};
+        const int rulerHeight = std::min(displayBar, timelineHeight);
+        std::optional<SkinPoseOverride> skinAudition;
+        if (previewSkin)
+            skinAudition.emplace(SkinPoseOverride{static_cast<size_t>(previewSkinNode),
+                skinPalette(scene.objects[previewSkinNode],frame,scene.fps,&*previewSkin)});
+        Navigation displayNavigation = nav;
+        const int viewedNode = scene.inspectionCameraNode();
+        if (viewedNode >= 0) {
+            displayNavigation = {};
+            const auto& node = scene.objects[viewedNode];
+            const auto pivot = cameraPivots.find(node.sidecarName.empty() ? node.name : node.sidecarName);
+            if (pivot != cameraPivots.end()) displayNavigation.focus = pivot->second;
+        }
+        renderer.draw(frame, displayView, RenderPass::scene, displayNavigation, (interactive && !interactivePause) || renderView ? -1 : selected,
+                      renderView ? 0 : interactivePause ? 1 : displayBar, groupSelected,
+                      run ? &run->looks : nullptr, runFrame,
+                      run ? &run->localOffsets : nullptr, {width, height},
+                      meshEdit && !interactive && !renderView ? &meshSelection : nullptr,
+                      interactive || renderView ? nullptr : &secondarySelection, renderView,
+                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, livePostprocess, renderView);
+        auto& canvas = *overlayFonts.active;
+        auto flushHud = [&] { renderer.flushHud(canvas, width, height); };
+        const std::string cameraLabel = "Camera: " + scene.inspectionCameraLabel();
+        if (interactive) {
+            if (overlayFonts.hasFont()) {
+                drawCalloutColumn(canvas, {cameraLabel}, width, height, displayBar, bitgui::CalloutAnchor::left, width/3);
+                const std::string label = interactivePause ?
+                    "PAUSED  P RESUME  F8 STEP  M/R/S TRANSFORM" :
+                    run && run->takeIsFull() ? "TAKE FULL  ENTER KEEP  ESC CANCEL" :
+                    run && (run->recordingTake() || run->recordingRagdoll()) ?
+                        "RECORDING  "+std::to_string(run->recordingCount)+(run->recordingCount==1?" NODE  ":" NODES  ")+"ENTER KEEP  ESC CANCEL" : "INTERACTIVE (ESC to cancel)";
+                const auto text = run ? run->ruleHud(interactivePause.has_value()) : std::string{};
+                drawCalloutColumn(canvas, text.empty() ?
+                                  std::initializer_list<std::string_view>{label} :
+                                  std::initializer_list<std::string_view>{label, text},
+                                  width, height, displayBar, bitgui::CalloutAnchor::center, width - 24);
+            }
+            flushHud();
+        } else {
+            if (transformDragging && snapDrag.marker) {
+                drawSnapMarker(canvas, *snapDrag.marker);
+                flushHud();
+            }
+            canvas.rect(0, 0, width, displayBar, {.12f, .15f, .19f, .5f});
+            const TimelineScale scale(width, last, timelineView);
+            drawTimeline(scale, width, rulerHeight, editStrip<0 ? scene.start : -strips[editStrip].first, playing,
+                         canvas,
+                         rangeDrag ? rangeDrag->preview : scene.renderRange, scene.cameraCuts, keyDrag, !scene.previewClip && !previewSkin);
+            if (displayBar > timelineHeight && editStrip < 0) {
+                for (int i=0;i<(displayBar-timelineHeight)/keyTrackHeight;++i) {
+                    const int row=trackScroll+i;
+                    const auto& strip=strips.at(row);
+                    const int delta=row==stripSelection ? stripPreviewDelta:0;
+                    drawStripRow(canvas, strip.label(), i, displayBar,
+                                 width,scale,strip.first+delta,strip.last+delta,row==stripSelection);
+                }
+                const int activeRow = stripSelection - trackScroll;
+                if (activeRow >= 0 && activeRow < (displayBar - timelineHeight) / keyTrackHeight)
+                    outlineTimelineRow(canvas, activeRow, displayBar, width);
+            } else if (displayBar > timelineHeight && previewSkin) {
+                const auto& strip=strips[editStrip];
+                drawStripRow(canvas,"CLIP | "+strip.name,0,displayBar,width,scale,0,strip.last,true);
+            } else if (displayBar > timelineHeight && strips[editStrip].source==StripSource::placed) {
+                const auto& strip=strips[editStrip];
+                const auto& p=stripPlacement(strip);
+                auto drawTrack=[&](const std::string& name,int row,const std::vector<int>& keys) {
+                    drawStripRow(canvas,name,row,displayBar,width,
+                                 scale,strip.first,strip.last,true,keys);
+                };
+                if (auto clip = activeMaterialClip()) {
+                    int row = -trackScroll;
+                    for (const auto& [property,value] : scene.materials.at(clip->material).properties) {
+                        if (row >= 0 && row < (displayBar-timelineHeight)/keyTrackHeight) {
+                            std::vector<int> keys;
+                            for (const auto& [at,values] : clip->keys) if (values.count(property)) keys.push_back(at);
+                            drawStripRow(canvas,clip->material+" / "+property,
+                                row,displayBar,width,scale,0,strip.last,propertyRow==row+trackScroll,keys);
+                            if (propertyRow==row+trackScroll) outlineTimelineRow(canvas, row,displayBar,width);
+                        }
+                        ++row;
+                    }
+                } else if (p.node.empty()) {
+                    int row=-trackScroll;
+                    for(const auto& [node,samples]:scene.sequence.takes.at(p.clip)->tracks) {
+                        if(row>=0 && row<(displayBar-timelineHeight)/keyTrackHeight)
+                            drawTrack(strip.name+" / "+node+" | "+std::to_string(samples.size())+" samples",row,{});
+                        ++row;
+                    }
+                    for (const auto& [material, driver] : scene.sequence.takes.at(p.clip)->drivers) {
+                        auto show = [&,materialName=material](const std::string& label,size_t samples) {
+                            if (row >= 0 && row < (displayBar-timelineHeight)/keyTrackHeight)
+                                drawTrack(materialName+" / "+label+" | "+std::to_string(samples)+" samples",row,{});
+                            ++row;
+                        };
+                        if (driver.values.empty()) show("driver",driver.blends.size());
+                        else for (const auto& entry : driver.values.begin()->second) show(entry.first,driver.values.size());
+                    }
+                } else {
+                    std::vector<int> keys;
+                    for(const auto& key:scene.clips.at(p.clip).keys)
+                        keys.push_back(p.start+static_cast<int>(std::lround(key.frame*scene.fps/1000.0)));
+                    drawTrack("CLIP | "+p.clip+" | "+p.node+" | "+std::to_string(scene.clips.at(p.clip).keys.back().frame)+" ms",0,keys);
+                }
+            } else if (displayBar > timelineHeight)
+                drawKeyTracks(scene, canvas, tracks,
+                              materialRows, selectedKeys, keyDrag, selectedMaterialKey,
+                              width, displayBar, scale, trackScroll,
+                              selected, poseMode);
+            drawTimelinePlayhead(canvas, scale, frame, displayBar);
+            if (overlayFonts.hasFont()) {
+                const int columnWidth = std::max(0, (width - 60) / 2);
+                drawCalloutColumn(canvas,
+                    {isDirty() ? u8"\U0001F4BE" : "", vertexSnap ? "SNAP: ON" : "SNAP: OFF", "AA: " + sampleLabel(app.msaaSamples)},
+                    width, height, displayBar, bitgui::CalloutAnchor::right, columnWidth);
+                if (selected >= 0) {
+                    const bool renaming = inlineEdit && inlineEdit->target == EditTarget::name;
+                    const std::string prefix = secondarySelection.empty() ? "" : "...|";
+                    const auto name = prefix + (renaming ? inlineEdit->text : scene.objects[selected].name);
+                    if (renaming) {
+                        drawCalloutColumn(canvas, {cameraLabel, name}, width, height,
+                                          displayBar, bitgui::CalloutAnchor::left, columnWidth,
+                                          bitgui::CalloutCaret{prefix.size() + inlineEdit->caret, 1});
+                    } else if (meshEdit) {
+                        const auto count = "VERTEX EDIT | " + std::to_string(meshSelection.size()) + " selected";
+                        drawCalloutColumn(canvas, {cameraLabel, name, count}, width, height, displayBar,
+                                          bitgui::CalloutAnchor::left, columnWidth);
+                    } else if (!scene.objects[selected].material.empty()) {
+                        const auto& material = scene.objects[selected].material;
+                        const auto uses = scene.materialUseCount(material);
+                        const auto label = material + " | " + std::to_string(uses) + (uses == 1 ? " mesh" : " meshes");
+                        drawCalloutColumn(canvas, {cameraLabel, name, label}, width, height, displayBar,
+                                          bitgui::CalloutAnchor::left, columnWidth);
+                    } else {
+                        drawCalloutColumn(canvas, {cameraLabel, name}, width, height, displayBar,
+                                          bitgui::CalloutAnchor::left, columnWidth);
+                    }
+                } else drawCalloutColumn(canvas, {cameraLabel}, width, height, displayBar, bitgui::CalloutAnchor::left, columnWidth);
+            }
+            if (inlineEdit && inlineEdit->target != EditTarget::name && overlayFonts.hasFont()) {
+                auto& edit = *inlineEdit;
+                if (edit.target==EditTarget::uv) {
+                    const auto tile = uvTile(width,height);
+                    canvas.rect(tile.x,tile.y,tile.width,tile.height,{.09f,.12f,.15f,.94f});
+                    flushHud();
+                    renderer.drawUvFace(width,height,tile,scene.objects.at(selected).batches.at(uvCorner.first),uvCorner.second);
+                }
+                const bool range = edit.target == EditTarget::rangeStart || edit.target == EditTarget::rangeEnd;
+                const int x = (edit.frame<0 || edit.target==EditTarget::uv || edit.target==EditTarget::clipName) ? width/2-60 : range ? renderMarkerX(scale, scene.renderRange, edit.target == EditTarget::rangeEnd) :
+                                      scale.x(edit.frame);
+                const int y = (edit.frame<0 || edit.target==EditTarget::uv || edit.target==EditTarget::clipName) ? height/2 : edit.row < 0 ? rulerHeight : keyTrackCenter(displayBar, edit.row) + 14;
+                const int top = std::min(height, y + 38);
+                const std::string_view label = edit.target == EditTarget::uv ? "U, V" : edit.target == EditTarget::clipName ? "New clip name" : edit.target == EditTarget::rangeStart ? "Render start" :
+                    edit.target == EditTarget::rangeEnd ? "Render end" :
+                    edit.target == EditTarget::materialValue ? std::string_view(edit.property) : "Frame";
+                if (edit.components >= 3) {
+                    const auto& font = canvas.font();
+                    const int required = 32 + 3*(font.ascent+font.descent+3);
+                    drawCalloutColumn(canvas,{edit.text,label,"[color picker]"},width,std::min(height,std::max(top,required)),0,
+                                      bitgui::CalloutAnchor::left,std::min(300,width-24),bitgui::CalloutCaret{edit.caret},true,x-28,&edit.pickerRow);
+                    if (edit.picker) edit.picker->draw(canvas,width,height);
+                } else drawCalloutColumn(canvas, {edit.text, label}, width, top, 0,
+                                  bitgui::CalloutAnchor::left, std::min(edit.target == EditTarget::materialValue ? 300 : 180,
+                                                               width - 24), bitgui::CalloutCaret{edit.caret}, true, x - 28);
+            }
+            if (clipDrop && transformMenu && overlayFonts.hasFont()) {
+                const auto& choice=currentClipChoice();
+                const int duration=choice.kind==ClipKind::skin ? skinClipRange(scene,choice).lastFrame :
+                    scene.clipDuration(clipSource(choice.name,choice.node));
+                const int x=scale.x(*clipDrop);
+                flushHud();
+                canvas.rect(x,4,std::max(3,std::min(width,scale.x(*clipDrop+duration))-x),8,{.2f,.9f,.85f,.85f});
+            }
+            flushHud();
+            if (files && navigator && overlayFonts.hasFont()) {
+                files->draw(*navigator, canvas, width, height, hudAccent, fileSearch);
+            } else if (navigator && overlayFonts.hasFont())
+                navigator->draw(canvas, width, height,
+                                navigatorModel(scene), [&](int node) {
+                                    return node == selected || std::any_of(secondarySelection.begin(), secondarySelection.end(),
+                                        [node](const auto& entry) { return entry.first == node; });
+                                }, hudAccent);
+        }
+#ifdef __ANDROID__
+        if (showPenTools())
+            bitgui::NavigationToolbar(width, height, SDL_GetWindowDisplayScale(window)).draw(canvas, penTool, hudAccent);
+#endif
+        if (transformMenu && overlayFonts.hasFont() && !(placingClip && clipDrop))
+            transformMenu->draw(canvas, width, height, hudAccent);
+        if (projectNotes && overlayFonts.hasFont())
+            projectNotes->draw(canvas, width, height);
+        if (console.open && overlayFonts.hasFont()) {
+            auto& consoleCanvas = overlayFonts.system ? *overlayFonts.system : canvas;
+            flushHud();
+            console.draw(consoleCanvas, width, height, scene.language == ProjectLanguage::scheme ? "Plague Scheme" : "YAML");
+            renderer.flushHud(consoleCanvas, width, height);
+        } else flushHud();
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (scenePicker) {
+            scenePicker->draw(canvas, width, height);
+            flushHud();
+        }
+#endif
+        must(SDL_GL_SwapWindow(window));
+    };
+    auto enterInteractive = [&](bool recording) {
+        closeClip();
+        objectKeys = visualKeys = false;
+        viewKeys.clear();
+        status.clear();
+        redraw = true;
+        physicsProbe.clear();
+        if (recording) {
+            loadRecordSet();
+            if (candidates.resolve(scene.recordSet).empty()) { openRecordHud(); return; }
+        }
+        run = std::make_unique<InteractiveRun>(renderer, path, frame, physicsOverride, recording, projectScript.get());
+        scene.previewKey.reset();
+        poseMode = false;
+        selectedKeys.clear();
+        runStart = Clock::now();
+        lastRunFrame = -1;
+        editFrame = frame;
+        editPlaying = playing;
+        editNavigation = nav;
+        editSelection = selected;
+        editGroup = groupSelected;
+        editSecondary = secondarySelection;
+        interactive = true;
+#ifdef TOYFIX_WITH_SCHEME
+        scheme.event("interactive-start", "enter");
+#endif
+        scrubbing = panning = orbiting = false;
+        SDL_SetCursor(SDL_GetDefaultCursor());
+    };
+#ifdef TOYFIX_WITH_SCHEME
+    if (startInteractive) scheme.advance();
+#endif
+    if (startInteractive) enterInteractive(false);
+    LiveResizeWatch resizeWatch(window, [&] {
+        app.captureWindow(window);
+        present(advancePreview());
+    });
+
+    SDL_SetWindowTitle(window, "ToyFix");
+    using CursorPtr = std::unique_ptr<SDL_Cursor, decltype(&SDL_DestroyCursor)>;
+    CursorPtr playheadCursor(createTimelineMoveCursor(false), SDL_DestroyCursor);
+    CursorPtr stripCursor(createTimelineMoveCursor(true), SDL_DestroyCursor);
+    std::optional<int> dropParent;
+    while (running) {
+        if (!scene.inspectionCamera.empty() &&
+            scene.inspectionCameraNode() < 0) scene.inspectionCamera.clear();
+        auto state = [&] {
+            auto result=previewState(scene,untitled ? fs::path{} : path,frame,playing,selected,nav,groupSelected,isDirty(),run.get());
+            result.pop_back();
+            if(projectScript) {
+                result += std::string(",\"project_language\":")+(scene.language==ProjectLanguage::scheme?"\"scheme\"":"\"yaml\"");
+                result += std::string(",\"console_open\":")+(console.open?"true":"false");
+            }
+            result += ",\"msaa_samples\":" + std::to_string(app.msaaSamples) + ",\"msaa_supported\":[";
+            for (int count : renderer.msaa.supported()) {
+                if (count) result += ',';
+                result += std::to_string(count);
+            }
+            result += "]}";
+            if (placingClip && transformMenu) {
+                result.pop_back();
+                result += ",\"clip_menu\":[";
+                for (size_t i=0;i<clipChoices.size();++i) {
+                    if (i) result+=',';
+                    result+=jsonString(clipChoiceLabel(scene,clipChoices[i],!secondarySelection.empty()));
+                }
+                result += "],\"highlighted_clip_row\":"+std::to_string(transformMenu->choiceIndex())+"}";
+            }
+            return result;
+        };
+        control.publish(state);
+        control.poll([&](const std::string& command, const std::string& argument) {
+            if (command == "get_state") return state();
+            if (command=="eval_project") {
+                if(!projectScript) throw std::runtime_error("The project has no selected language");
+                auto reply=projectScript->submit(argument,run.get(),frame);
+                redraw=true;
+                return std::string("{\"output\":")+jsonString(reply.text)+",\"incomplete\":"+(reply.incomplete?"true}":"false}");
+            }
+            if (command == "inspect_rules") {
+                if (!run || !interactivePause) throw std::runtime_error("Pause an Interactive run with P first");
+                return run->inspectRules();
+            }
+            if (command=="get_record_set") {
+                loadRecordSet();
+                const auto& choice=recordHud ? draftRecordSet : scene.recordSet;
+                const auto enabled=candidates.resolve(choice);
+                std::string result=std::string("{\"mode\":")+(choice?"\"custom\"":"\"automatic\"")+",\"nodes\":[";
+                bool comma=false;
+                for (const auto& [node,reason]:candidates.reasons) {
+                    if (std::exchange(comma,true)) result+=',';
+                    result+="{\"name\":"+jsonString(node)+",\"reason\":"+jsonString(reason)+
+                            ",\"enabled\":"+(enabled.count(node)?"true":"false")+"}";
+                }
+                return result+"]}";
+            }
+            if (transformMenu) throw std::runtime_error("Finish the menu choice first");
+            if (inlineEdit)
+                throw std::runtime_error("Finish the inline edit first");
+            if (keyDrag || rangeDrag)
+                throw std::runtime_error("Finish the timeline drag first");
+            if (transformDragging || (meshEdit && transformMode))
+                throw std::runtime_error("Finish the mouse transform first");
+            if (interactive)
+                throw std::runtime_error("Exit Interactive mode before issuing scene commands");
+            if ((scene.previewClip || previewSkin) && command!="save_scene" && command!="set_frame" &&
+                command!="set_playing" && command!="close_clip" && command!="open_clip" && command!="create_clip" && command!="key_material_property" && command!="remove_material_key" && command!="set_palette_swatch" && command!="register_image")
+                closeClip();
+            clearKeyEditTarget();
+            finishViewGesture();
+            if (command == "save_scene") {
+                save();
+                return state();
+            } else if (command == "open_scene") {
+                if (isDirty()) throw std::runtime_error("Save the current scene before opening another");
+                auto candidatePath = fs::absolute(fs::u8path(argument));
+                auto candidate = std::make_unique<Renderer>(Scene::load(candidatePath));
+                loadAssignments(*candidate, assignmentsPath(candidatePath,candidate->scene.language), true);
+                const auto& editor = candidate->scene.editor;
+                const auto state = previewState(candidate->scene, candidatePath, editor.frame,
+                                                false, editorSelection(candidate->scene),
+                                                editor.navigation, editor.group, false);
+                nextScene = {std::move(candidatePath)};
+                replacement = std::move(candidate);
+                running = false;
+                return state;
+            }
+            if (command=="set_record_set") {
+                loadRecordSet();
+                RecordSet choice;
+                std::istringstream args(argument);
+                std::string mode,name;
+                args>>mode;
+                if (mode=="custom") {
+                    choice.emplace();
+                    while (!(args>>std::ws).eof()) {
+                        if (!(args>>std::quoted(name))) throw std::runtime_error("Invalid recording target");
+                        choice->insert(name);
+                    }
+                } else if (mode!="automatic" || !(args>>std::ws).eof()) throw std::runtime_error("Expected automatic or custom");
+                applyRecordSet(choice);
+            } else if (command == "create_clip") {
+                createClip(argument);
+            } else if (command == "create_material_clip") {
+                std::istringstream input(argument);
+                std::string name,material;
+                if (!(input>>std::quoted(name)>>std::quoted(material)) || material.empty()) throw std::runtime_error("Expected a clip and material");
+                createClip(name,material);
+            } else if (command == "open_clip") {
+                if (!scene.sequence.materialClips.count(argument) && !scene.clips.count(argument) && !scene.sequence.takes.count(argument)) throw std::runtime_error("Unknown clip");
+                openSource(clipSource(argument,selected));
+            } else if (command == "close_clip") {
+                closeClip();
+            } else if (command == "place_clip") {
+                std::istringstream input(argument);
+                std::string name,node;
+                int at;
+                if(!(input>>std::quoted(name)>>std::quoted(node)>>at) || at<scene.start || at>scene.end)
+                    throw std::runtime_error("Expected a clip, target and movie frame");
+                int target=-1;
+                for(size_t i=0;i<scene.objects.size();++i) if(scene.objects[i].name==node) target=static_cast<int>(i);
+                placeClip(name,target,at-scene.start);
+            } else if(command == "move_clip") {
+                std::istringstream input(argument);
+                int index,at;
+                strips=timelineStrips(scene);
+                if(!(input>>index>>at) || index<0 || index>=static_cast<int>(strips.size()) ||
+                   at<scene.start || at>scene.end) throw std::runtime_error("Invalid strip index or movie frame");
+                if(at-scene.start!=strips[index].first && !moveStrip(index,at-scene.start-strips[index].first))
+                    throw std::runtime_error(status);
+            } else if (command == "set_corner_uv" || command == "get_corner_uv") {
+                std::istringstream input(argument);
+                input.imbue(std::locale::classic());
+                std::string name;
+                size_t batch,corner;
+                if (!(input>>std::quoted(name)>>batch>>corner)) throw std::runtime_error("Expected mesh, batch and corner");
+                auto node=std::find_if(scene.objects.begin(),scene.objects.end(),[&](const Object& o){return o.name==name;});
+                if (node==scene.objects.end()) throw std::runtime_error("Unknown mesh");
+                const auto& vertex=node->batches.at(batch).vertices.at(corner);
+                if (command=="get_corner_uv") return "["+bitgui::formatHudNumber(vertex.uv[0])+","+bitgui::formatHudNumber(vertex.uv[1])+"]";
+                float u,v;
+                if (!(input>>u>>v)) throw std::runtime_error("Expected U and V");
+                setUv(int(node-scene.objects.begin()),{batch,corner},u,v);
+            } else if (command == "register_image") {
+                addImage(fs::u8path(argument));
+            } else if (command == "set_palette_swatch") {
+                std::istringstream input(argument);
+                input.imbue(std::locale::classic());
+                size_t slot;
+                if (!(input>>slot) || slot<1 || slot>scene.palette.size()) throw std::runtime_error("Invalid palette slot");
+                std::optional<Swatch> color;
+                if (!(input>>std::ws).eof()) {
+                    color.emplace();
+                    for (float& v : *color) if (!(input>>v) || !std::isfinite(v)) throw std::runtime_error("Expected four finite RGBA values");
+                    if (!(input>>std::ws).eof()) throw std::runtime_error("Unexpected palette arguments");
+                }
+                setSwatch(slot-1,color);
+            } else if (command == "create_material") {
+                addMaterial(argument);
+            } else if (command == "duplicate_material") {
+                std::string name, copy;
+                std::istringstream values(argument);
+                if (!(values >> std::quoted(name) >> std::quoted(copy)) || copy.empty() ||
+                    copy.find_first_of("\r\n\t") != std::string::npos ||
+                    scene.materials.count(copy) || !scene.materials.count(name))
+                    throw std::runtime_error("Use an existing material and an unused name");
+                auto material = scene.materials.at(name);
+                material.placedValues.clear();
+                material.placedDrivers.clear();
+                if (!material.shaderPath.empty()) material.shader = renderer.loadEffect(material.shaderPath);
+                history.record(scene.objects, -1, scene.materials);
+                scene.materials.emplace(copy, std::move(material));
+                redraw = true;
+            } else if (command == "assign_material") {
+                std::string nodeName, name;
+                std::istringstream values(argument);
+                if (!(values >> std::quoted(nodeName) >> std::quoted(name)))
+                    throw std::runtime_error("Unknown material");
+                const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
+                    [&](const Object& object) { return object.name == nodeName && !object.batches.empty(); });
+                if (node == scene.objects.end()) throw std::runtime_error("Unknown mesh: " + nodeName);
+                assignMaterial(*node, name);
+            } else if (command == "set_material_shader") {
+                std::string name, shader;
+                std::istringstream values(argument);
+                if (!(values >> std::quoted(name) >> std::quoted(shader)))
+                    throw std::runtime_error("Expected a material and shader");
+                setMaterialShader(name, shader.empty() ? fs::path{} : fs::absolute(fs::u8path(shader)));
+            } else if (command == "set_material_property" || command == "key_material_property") {
+                std::string name, property;
+                MaterialValue value;
+                int absoluteFrame = scene.start;
+                std::istringstream values(argument);
+                values.imbue(std::locale::classic());
+                const bool keyed = command == "key_material_property";
+                if (!(values >> std::quoted(name) >> property >> value.components) ||
+                    value.components < 1 || value.components > 4 ||
+                    property.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+                        std::string::npos)
+                    throw std::runtime_error("Invalid material property");
+                for (int i = 0; i < value.components; ++i)
+                    if (!(values >> value.values[i]) || !std::isfinite(value.values[i]))
+                        throw std::runtime_error("Invalid material property value");
+                if (keyed && !activeMaterialClip()) throw std::runtime_error("Open a material clip before keying");
+                if (keyed && (!(values >> absoluteFrame) || absoluteFrame < 0 || absoluteFrame > last))
+                    throw std::runtime_error("Material key is outside the timeline");
+                changeMaterialProperty(name, property, value,
+                                       keyed ? std::optional<int>(absoluteFrame) : std::nullopt);
+            } else if (command == "remove_material_key") {
+                std::string name, property;
+                int at;
+                std::istringstream values(argument);
+                if (!(values >> std::quoted(name) >> at >> std::quoted(property)) ||
+                    at < 0 || at > last || !activeMaterialClip() || activeMaterialClip()->material != name)
+                    throw std::runtime_error("Open the target material clip and specify a local frame");
+                auto keys = activeMaterialClip()->keys;
+                auto it = keys.find(at);
+                if (it == keys.end() || (!property.empty() && !it->second.erase(property)))
+                    throw std::runtime_error("Material key not found");
+                if (property.empty() || it->second.empty()) keys.erase(it);
+                changeClipKeys(std::move(keys));
+                redraw = true;
+            } else if (command == "add_camera" || command == "add_light") {
+                Object node;
+                std::istringstream values(argument);
+                values.imbue(std::locale::classic());
+                if (!(values >> std::quoted(node.name)) || !validNewNodeName(node.name))
+                    throw std::runtime_error("Enter a node name without spaces");
+                if (std::any_of(scene.objects.begin(), scene.objects.end(),
+                        [&](const Object& object) { return object.matchesSidecarName(node.name); }))
+                    throw std::runtime_error("Scene node name is empty or already in use");
+                if (scene.objects.size() >= 0xffffff) throw std::runtime_error("Scene node limit reached");
+                if (command == "add_camera") {
+                    addCamera(node.name);
+                } else {
+                    auto& light = node.light.emplace();
+                    std::string kind;
+                    auto pose = identityMatrix;
+                    if (!(values >> kind >> pose[12] >> pose[13] >> pose[14] >>
+                          light.color[0] >> light.color[1] >> light.color[2] >> light.intensity >>
+                          light.spotDegrees >> light.areaSize[0] >> light.areaSize[1]) ||
+                        !std::isfinite(pose[12]) || !std::isfinite(pose[13]) || !std::isfinite(pose[14]) ||
+                        !std::all_of(light.color.begin(), light.color.end(),
+                            [](float v) { return std::isfinite(v) && v >= 0 && v <= 1; }) ||
+                        !std::isfinite(light.intensity) || light.intensity < 0 ||
+                        !(light.spotDegrees > 0 && light.spotDegrees < 180) ||
+                        !std::isfinite(light.areaSize[0]) || !std::isfinite(light.areaSize[1]) ||
+                        !(light.areaSize[0] > 0 && light.areaSize[1] > 0))
+                        throw std::runtime_error("Invalid light parameters");
+                    if (kind == "point") light.kind = LightKind::point;
+                    else if (kind == "directional") light.kind = LightKind::directional;
+                    else if (kind == "spot") light.kind = LightKind::spot;
+                    else if (kind == "area") light.kind = LightKind::area;
+                    else throw std::runtime_error("Unknown light type: " + kind);
+                    node.poses.push_back(pose);
+                    addLight(std::move(node));
+                }
+            } else if (command == "set_camera_cut") {
+                int at;
+                std::string name;
+                std::istringstream values(argument);
+                if (!(values >> at >> std::quoted(name)) || at < scene.start || at > scene.end)
+                    throw std::runtime_error("Camera cut is outside the timeline");
+                setCameraCut(at - scene.start, name);
+            } else if (command == "set_frame") {
+                const auto requested = std::stoll(argument);
+                if (requested < scene.start || requested > scene.end)
+                    throw std::runtime_error("Frame is outside the scene frame range");
+                seek(static_cast<int>(requested - scene.start));
+            } else if (command == "set_playing") {
+                if (playing != (argument == "true")) togglePlayback();
+            } else if (command == "select_mesh") {
+                if (argument.empty()) selected = -1;
+                else {
+                    const auto object = std::find_if(scene.objects.begin(), scene.objects.end(),
+                        [&](const Object& mesh) { return mesh.name == argument; });
+                    if (object == scene.objects.end()) throw std::runtime_error("Unknown mesh: " + argument);
+                    selected = static_cast<int>(object - scene.objects.begin());
+                }
+                resetTrackSelection();
+                groupSelected = false;
+                leaveMeshEdit();
+                status.clear();
+                redraw = true;
+            } else if (command == "set_character_clip") {
+                std::string name, clipName;
+                SkinPlacement placement;
+                std::istringstream values(argument);
+                if (!(values >> std::quoted(name) >> std::quoted(clipName) >> placement.firstFrame >>
+                      placement.lastFrame >> placement.firstSample >> placement.lastSample >> placement.loop) ||
+                    placement.firstFrame < scene.start || placement.lastFrame > scene.end ||
+                    placement.lastFrame < placement.firstFrame)
+                    throw std::runtime_error("Character clip must be inside the scene frame range");
+                const auto node = std::find_if(scene.objects.begin(), scene.objects.end(),
+                    [&](const Object& object) { return object.name == name && object.skin; });
+                if (node == scene.objects.end()) throw std::runtime_error("Unknown character: " + name);
+                const auto& clips = node->skin->clips;
+                const auto clip = std::find_if(clips.begin(), clips.end(),
+                    [&](const SkinClip& candidate) { return candidate.name == clipName; });
+                if (clip == clips.end() || placement.firstSample < 0 ||
+                    placement.lastSample < placement.firstSample || placement.lastSample >= clip->samples)
+                    throw std::runtime_error("Invalid character clip or source sample range");
+                placement.clip = static_cast<size_t>(clip - clips.begin());
+                placement.firstFrame -= scene.start;
+                placement.lastFrame -= scene.start;
+                history.record(scene.objects);
+                node->skinPlacement = placement;
+                redraw = true;
+            } else if (command == "add_primitive") {
+                std::istringstream values(argument);
+                std::string kind;
+                std::array<float,3> size;
+                if (!(values >> kind >> size[0] >> size[1] >> size[2]))
+                    throw std::runtime_error("Expected primitive and X Y Z dimensions");
+                insertNode(makePrimitive(scene, kind, selected, size));
+            } else if (command == "add_rectangle" || command == "add_mesh") {
+                auto object = command == "add_rectangle"
+                    ? rectangleMesh(scene.cameras[frame], argument) : importMesh(argument);
+                insertNode(std::move(object));
+            } else if (command == "remove_mesh") {
+                auto& objects = scene.objects;
+                const auto mesh = std::find_if(objects.begin(), objects.end(),
+                    [&](const Object& object) { return object.name == argument; });
+                if (mesh == objects.end()) throw std::runtime_error("Unknown mesh: " + argument);
+                const int index = static_cast<int>(mesh - objects.begin());
+                auto before = scene.objects;
+                removeSceneNode(scene, index);
+                resetTrackSelection();
+                history.record(std::move(before));
+                if (nav.focus && nav.focus->node == argument) nav = {};
+                if (selected == index) {
+                    selected = -1;
+                    groupSelected = false;
+                    leaveMeshEdit();
+                }
+                else if (selected > index) --selected;
+                status.clear();
+                redraw = true;
+            } else if (command == "rotate_node") {
+                auto before = scene.objects;
+                rotateSceneNode(scene, argument);
+                history.record(std::move(before));
+                redraw = true;
+            } else if (command == "assign_shader") {
+                applyShaderToSelection(argument.empty() ? fs::path{} : fs::absolute(fs::u8path(argument)));
+            } else if (command == "focus_view") {
+                int node = -1;
+                if (!argument.empty()) {
+                    const auto object = std::find_if(scene.objects.begin(), scene.objects.end(),
+                        [&](const Object& mesh) { return mesh.name == argument; });
+                    if (object == scene.objects.end()) throw std::runtime_error("Unknown mesh: " + argument);
+                    node = static_cast<int>(object - scene.objects.begin());
+                }
+                if (!navigate([&](Navigation& n) {
+                    return focusView(scene, frame, node, true, n, false, nullptr, true, nullptr, previewAspect());
+                })) throw std::runtime_error("No geometry to frame");
+                status.clear();
+                redraw = true;
+            } else if (command == "orbit_view") {
+                float yaw, pitch;
+                std::istringstream values(argument);
+                if (!(values >> yaw >> pitch) || !std::isfinite(yaw) || !std::isfinite(pitch))
+                    throw std::runtime_error("Expected finite orbit angles");
+                if (!navigate([&](Navigation& n) { return orbitView(scene, frame, yaw, pitch, n); }))
+                    throw std::runtime_error("No geometry to orbit");
+                redraw = true;
+            } else if (command == "reset_view") {
+                auto before = std::exchange(nav, Navigation{});
+                history.recordView(std::move(before), nav);
+                redraw = true;
+            } else if (command == "set_view") {
+                auto next = nav;
+                std::istringstream values(argument);
+                if (!(values >> next.x >> next.y >> next.zoom) ||
+                    !std::isfinite(next.x) || !std::isfinite(next.y) ||
+                    !(next.zoom >= minPreviewZoom && next.zoom <= maxPreviewZoom))
+                    throw std::runtime_error("Invalid view or zoom outside 0.0001 to 1000");
+                navigate([&](Navigation& n) {
+                    n.x = next.x; n.y = next.y; n.zoom = next.zoom;
+                    return true;
+                });
+                redraw = true;
+            } else {
+                throw std::runtime_error("Unknown ToyFix command");
+            }
+            if (navigator) {
+                navigator->refresh(activeTree());
+                redraw = true;
+            }
+            return state();
+        });
+        if (!running) break;
+        int width = 0, height = 0, logicalWidth = 0, logicalHeight = 0, bar = 0;
+        Viewport view{};
+        auto updateInputGeometry = [&] {
+            must(SDL_GetWindowSizeInPixels(window, &width, &height));
+            must(SDL_GetWindowSize(window, &logicalWidth, &logicalHeight));
+            refreshTracks();
+            bar = interactive ? 0 : timelineBar(height);
+            view = interactive || renderView ? fit(scene, std::max(1, width), std::max(1, height), 0) :
+                Viewport{0, 0, std::max(1, width), std::max(1, height)};
+        };
+        updateInputGeometry();
+        auto pixelX = [&](float x) { return static_cast<int>(x * width / std::max(1, logicalWidth)); };
+        auto pixelY = [&](float y) {
+            return height - 1 - static_cast<int>(y * height / std::max(1, logicalHeight));
+        };
+        auto addFbx = [&](const fs::path& source, int parent) {
+            fs::path assets;
+            try {
+                const auto offset = static_cast<int>(scene.objects.size());
+                auto imported = importFbx(fs::absolute(source), path, assets);
+                if (imported.size() > static_cast<size_t>(0xffffff - offset))
+                    throw std::runtime_error("Scene node limit reached");
+                std::set<std::string> names;
+                for (const auto& object : scene.objects) {
+                    names.insert(object.name);
+                    names.insert(object.sidecarName);
+                }
+                auto catalog=scene.images;
+                for (auto& object : imported) {
+                    Scene::collectImages(catalog,object);
+                    const auto base = object.name;
+                    for (int i = 2; !names.insert(object.name).second; ++i)
+                        object.name = base + "_" + std::to_string(i);
+                    object.parent = object.parent < 0 ? parent : offset + object.parent;
+                    renderer.prepareMesh(object);
+                }
+                auto before = scene.objects;
+                scene.objects.reserve(scene.objects.size() + imported.size());
+                scene.images.swap(catalog);
+                history.record(std::move(before),-1,{}, {}, {}, {}, {}, {},std::move(catalog));
+                scene.objects.insert(scene.objects.end(), std::make_move_iterator(imported.begin()),
+                                     std::make_move_iterator(imported.end()));
+                resetTrackSelection();
+                leaveMeshEdit();
+                selected = offset;
+                groupSelected = true;
+                status = "Imported " + source.filename().u8string();
+            } catch (const std::exception& error) {
+                if (!assets.empty()) {
+                    std::error_code ignored;
+                    for (fs::directory_iterator it(assets, ignored), end; !ignored && it != end;
+                         it.increment(ignored)) {
+                        std::error_code removeError;
+                        fs::remove(it->path(), removeError);
+                    }
+                    fs::remove(assets, ignored);
+                }
+                status = error.what();
+                SDL_Log("FBX import failed: %s", error.what());
+            }
+            redraw = true;
+        };
+        auto chooseWorkspaceItem = [&](bool setRoot) {
+            try {
+                auto source = files->choose(*navigator, workspaceRoot, setRoot);
+                if (source.empty()) {
+                    fileSearch = false;
+                    SDL_StopTextInput(window);
+                    status = "Workspace: " + workspaceRoot.u8string();
+                } else if (!fs::is_regular_file(source)) {
+                    status = "File unavailable: " + source.u8string();
+                } else {
+                    closeNavigator();
+                    if (isFbxFile(source)) addFbx(source, selected);
+                    else switchDocument({std::move(source)});
+                }
+            } catch (const std::exception& error) {
+                status = error.what();
+            }
+            redraw = true;
+        };
+        auto activateTrack = [&](int node) {
+            if (node == selected) return;
+            const auto found = std::find_if(secondarySelection.begin(), secondarySelection.end(),
+                [node](const auto& entry) { return entry.first == node; });
+            if (found == secondarySelection.end()) return;
+            std::swap(selected, found->first);
+            std::swap(groupSelected, found->second);
+            scene.previewKey.reset();
+        };
+        auto updateRangeDrag = [&](int x) {
+            auto& drag = *rangeDrag;
+            const int delta = x - drag.mouseX;
+            if (!drag.moved && std::abs(delta) < 3) return;
+            drag.moved = true;
+            const TimelineScale scale(width, last, timelineView);
+            const auto& original = scene.renderRange;
+            const int at = scale.frameAt(scale.x(drag.end ? original.last : original.first) + delta);
+            if (drag.end) drag.preview.last = std::max(at, original.first);
+            else drag.preview.first = std::min(at, original.last);
+            status = "Render frames " + std::to_string(scene.start + drag.preview.first) + " to " +
+                std::to_string(scene.start + drag.preview.last);
+            redraw = true;
+        };
+        auto updateKeyDrag = [&](int x) {
+            if (updateTimelineKeyDrag(*keyDrag, x, TimelineScale(width, last, timelineView), bar,
+                                      scene, tracks, materialRows, trackScroll, selectedKeys)) {
+                if (keyDrag->kind == TimelineKeyKind::pose) clearKeyEditTarget();
+                redraw = true;
+            }
+        };
+        auto finishKeyDrag = [&] {
+            const auto drag = *keyDrag;
+            keyDrag.reset();
+            redraw = true;
+            if (!drag.moved || !drag.offset) return;
+            if (!drag.valid) {
+                status = "A key already exists at the destination";
+                return;
+            }
+            const int at = drag.frame + drag.offset;
+            if (drag.kind == TimelineKeyKind::material) {
+                moveMaterialKey(drag.material, drag.frame, at);
+                selectMaterialKey(drag.material, at, selectedMaterialKey->row);
+                status = "Moved material key | E edit value";
+            } else if (drag.kind == TimelineKeyKind::cameraCut) {
+                moveCameraCut(drag.frame, at);
+                selectCameraCut(at);
+                status = "Moved camera cut";
+            } else {
+                movePoseKeys(drag.offset);
+                status = "Moved pose keys";
+            }
+            seek(at);
+        };
+        auto hitsPlayhead = [&](const TimelineScale& scale, int x) {
+            return scale.visible(frame) && std::abs(x - scale.x(frame)) <= playheadSnapPixels;
+        };
+        auto scrub = [&](int x) {
+            const TimelineScale scale(width, last, timelineView);
+            scrubOffset = hitsPlayhead(scale,x) ? scale.x(frame)-x : 0;
+            seek(scale.frameAt(x+scrubOffset));
+        };
+        auto overTimelinePlayhead = [&](int x, int y) {
+            return y >= 0 && y < bar && (!projectNotes || y < projectNotes->bottom()) &&
+                hitsPlayhead(TimelineScale(width, last, timelineView), x);
+        };
+        auto overMovableRow = [&](int y) {
+            return editStrip < 0 && y >= timelineHeight && y < bar &&
+                   trackScroll + keyTrackRowAt(bar, y) < static_cast<int>(strips.size());
+        };
+        auto updateCursor = [&] {
+            if (SDL_GetMouseFocus() != window) return;
+            float mouseX, mouseY;
+            SDL_GetMouseState(&mouseX, &mouseY);
+            const int x = pixelX(mouseX), y = pixelY(mouseY);
+            const bool overPlayhead = overTimelinePlayhead(x, y);
+            const bool available = !navigator && !transformMenu && !interactive && !inlineEdit && !transformMode &&
+                                   !rangeDrag && !keyDrag && !timelinePanX && !panning && !orbiting;
+            auto* cursor = SDL_GetDefaultCursor();
+            if (available) {
+                if (stripMouseFrame && stripCursor) cursor = stripCursor.get();
+                else if ((scrubbing || overPlayhead) && playheadCursor) cursor = playheadCursor.get();
+                else if (!projectNotes && overMovableRow(y) && stripCursor) cursor = stripCursor.get();
+            }
+            if (SDL_GetCursor() != cursor) SDL_SetCursor(cursor);
+        };
+
+        SDL_Event event;
+        int waitMs = playing && !interactivePause ? 5 :
+            (redraw ? 0 : (run && !interactivePause && run->needsTick() ? 16 : 100));
+#ifdef TOYFIX_WITH_SCHEME
+        if (scheme.active()) waitMs = std::min(waitMs, 16);
+#endif
+        if (SDL_WaitEventTimeout(&event, waitMs)) {
+            updateInputGeometry();
+            do {
+                expireWheelGesture();
+#ifdef __ANDROID__
+                if (toolPress && (!showPenTools() || event.type == SDL_EVENT_WINDOW_FOCUS_LOST)) {
+                    finishViewGesture();
+                    toolPress.reset();
+                }
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+                if (scenePicker && LinuxScenePicker::handles(event)) {
+                    if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)
+                        heldModifiers = event.key.mod;
+                    auto chosen = scenePicker->input(event);
+                    if (chosen) {
+                        scenePicker.reset();
+                        if (!chosen->empty()) {
+                            if (isFbxFile(*chosen)) addFbx(*chosen, selected);
+                            else switchDocument({*chosen});
+                        }
+                    }
+                    redraw = true;
+                    continue;
+                }
+#endif
+                if (event.type==SDL_EVENT_KEY_DOWN && event.key.key==SDLK_F10 && !event.key.repeat &&
+                    !inlineEdit && !navigator && !transformMenu && !transformMode && !projectNotes) {
+                    if (!projectScript) status="The project console requires LANGUAGE yaml or scheme";
+                    else {
+                        console.open=!console.open;
+                        if(console.open) {
+                            SDL_StartTextInput(window);
+                            if(run) { run->clearRuleInput(frame); run->release(frame); }
+                        }
+                        else SDL_StopTextInput(window);
+                    }
+                    redraw=true; continue;
+                }
+                if(console.open) {
+                    if(event.type==SDL_EVENT_TEXT_INPUT) { console.append(event.text.text); redraw=true; continue; }
+                    if(event.type==SDL_EVENT_KEY_DOWN && event.key.key!=SDLK_F8) {
+                        if(event.key.key==SDLK_ESCAPE) { console.open=false; SDL_StopTextInput(window); }
+                        else console.key(event.key.key,event.key.mod,[&](const std::string& source) {
+                            auto reply = projectScript->submit(source, run.get(), frame);
+                            return bitgui::ConsoleReply{std::move(reply.text), reply.incomplete};
+                        });
+                        redraw=true; continue;
+                    }
+                    if(event.type==SDL_EVENT_MOUSE_WHEEL) { console.scroll(event.wheel.y>0?1:-1); redraw=true;continue; }
+                    if(event.type==SDL_EVENT_MOUSE_BUTTON_DOWN || event.type==SDL_EVENT_MOUSE_BUTTON_UP || event.type==SDL_EVENT_MOUSE_MOTION) continue;
+                }
+#ifdef TOYFIX_WITH_SCHEME
+                if (event.type == SDL_EVENT_KEY_UP ||
+                    (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)) {
+                    scheme.event(event.type == SDL_EVENT_KEY_DOWN ? "key-down" : "key-up",
+                               SDL_GetKeyName(event.key.key));
+                }
+#endif
+#ifdef __ANDROID__
+                if (toolPress && event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
+                    event.button.which == toolPress->pointer && event.button.button == SDL_BUTTON_LEFT) {
+                    finishViewGesture();
+                    toolPress.reset();
+                    continue;
+                }
+                if (toolPress && event.type == SDL_EVENT_MOUSE_MOTION && event.motion.which == toolPress->pointer) {
+                    const int x = pixelX(event.motion.x), y = pixelY(event.motion.y);
+                    const int dx = x - std::exchange(toolPress->x, x);
+                    const int dy = std::exchange(toolPress->y, y) - y;
+                    if (toolPress->drag && (dx || dy)) {
+                        if (penTool == NavigationTool::zoom) {
+                            navigate([&](Navigation& n) {
+                                n = zoomedPreview(n, -12.f * dy / view.height);
+                                return true;
+                            }, true);
+                        } else {
+                            const float scale = std::max(1.f, SDL_GetWindowDisplayScale(window));
+                            dragView(penTool == NavigationTool::orbit, dx / scale, dy / scale,
+                                     2.f * dx / view.width, 2.f * dy / view.height);
+                        }
+                    }
+                    continue;
+                }
+                // SDL gives pen and touch their own synthetic mouse IDs. Keep a second
+                // pointer from selecting a mesh or ending the active pen stroke.
+                if (toolPress && (event.type == SDL_EVENT_MOUSE_MOTION ||
+                                  event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                                  event.type == SDL_EVENT_MOUSE_BUTTON_UP)) continue;
+                if (showPenTools() && !toolPress && event.type == SDL_EVENT_KEY_DOWN &&
+                    (event.key.mod & SDL_KMOD_ALT) &&
+                    !(event.key.mod & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+                    const auto key = event.key.key;
+                    if (key >= SDLK_1 && key <= SDLK_4) {
+                        penTool = static_cast<NavigationTool>(key - SDLK_1);
+                        redraw = true;
+                        continue;
+                    }
+                    const int dx = (key == SDLK_RIGHT) - (key == SDLK_LEFT);
+                    const int dy = (key == SDLK_DOWN) - (key == SDLK_UP);
+                    if ((dx || dy) && penTool != NavigationTool::select) {
+                        if (penTool == NavigationTool::zoom) {
+                            if (dy) pageZoom(dy < 0 ? SDLK_PAGEUP : SDLK_PAGEDOWN, SDL_KMOD_NONE, false);
+                        } else {
+                            dragView(penTool == NavigationTool::orbit, 16.f*dx, 16.f*dy, .05f*dx, .05f*dy);
+                            finishViewGesture();
+                        }
+                        continue;
+                    }
+                }
+                if (showPenTools() && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                    event.button.button == SDL_BUTTON_LEFT && !toolPress) {
+                    const int x = pixelX(event.button.x), y = pixelY(event.button.y);
+                    const auto tool = bitgui::NavigationToolbar(width, height, SDL_GetWindowDisplayScale(window)).pick(x, y);
+                    if (tool || (penTool != NavigationTool::select && y >= bar && !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)))) {
+                        finishViewGesture();
+                        if (tool) penTool = *tool;
+                        toolPress = ToolPress{event.button.which, x, y, !tool};
+                        redraw = true;
+                        continue;
+                    }
+                }
+#endif
+                // A movie-row click will select its target again after HUD hit testing.
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                    (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE))
+                    clearStripSelection();
+                if (projectNotes) {
+                    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                        if (event.button.button == SDL_BUTTON_LEFT) {
+                            if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) scrubbing = false;
+                            else if (!interactive && overTimelinePlayhead(pixelX(event.button.x), pixelY(event.button.y))) {
+                                scrubbing = true;
+                                scrub(pixelX(event.button.x));
+                            }
+                        }
+                        continue;
+                    }
+                    if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                        if (scrubbing) seek(TimelineScale(width,last,timelineView).frameAt(pixelX(event.motion.x)+scrubOffset));
+                        continue;
+                    }
+                }
+                switch (event.type) {
+                case SDL_EVENT_QUIT:
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: switchDocument({}); break;
+                case SDL_EVENT_WINDOW_MOVED:
+                case SDL_EVENT_WINDOW_RESTORED:
+                case SDL_EVENT_WINDOW_RESIZED:
+                    app.captureWindow(window);
+                    [[fallthrough]];
+                case SDL_EVENT_WINDOW_EXPOSED:
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                    updateInputGeometry();
+                    redraw = true;
+                    break;
+                case SDL_EVENT_DROP_BEGIN:
+                case SDL_EVENT_DROP_COMPLETE:
+                    dropParent.reset();
+                    break;
+                case SDL_EVENT_DROP_FILE:
+                    if (navigator || transformMenu || interactive || inlineEdit) break;
+                    finishViewGesture();
+                    if (event.drop.data) {
+                        auto path = fs::absolute(fs::u8path(event.drop.data));
+                        if (path.extension() == ".toyfix") {
+                            switchDocument({std::move(path)});
+                        } else if (isFbxFile(path)) {
+                            if (!dropParent) dropParent = selected;
+                            addFbx(path, *dropParent);
+                        } else {
+                            assign(path);
+                        }
+                    }
+                    break;
+                case SDL_EVENT_USER: {
+                    finishViewGesture();
+                    auto* data = static_cast<char*>(event.user.data1);
+                    auto chosen = data ? fs::u8path(data) : fs::path{};
+                    SDL_free(data);
+#if defined(__linux__) && !defined(__ANDROID__)
+                    if (event.user.code == scenePickerFallback) {
+                        try {
+                            if (!scenePicker) scenePicker.emplace(window, workspaceRoot, true);
+                        } catch (const std::exception& error) { status = error.what(); }
+                        redraw = true;
+                        break;
+                    }
+#endif
+                    if (event.user.code == saveAsDialog) {
+                        if (!choosingSceneSave) break;
+                        choosingSceneSave = false;
+                        auto request = std::exchange(switchAfterSave, std::nullopt);
+                        if (chosen.empty()) break;
+                        try {
+                            if (SDL_strcasecmp(chosen.extension().u8string().c_str(), ".toyfix") != 0) {
+                                chosen += ".toyfix";
+                                if (fs::exists(chosen))
+                                    throw std::runtime_error("Choose the full .toyfix filename to confirm replacement");
+                            }
+                            save(fs::absolute(chosen).lexically_normal());
+                            if (request) {
+                                finishSwitch(std::move(*request));
+                            }
+                        } catch (const std::exception& error) { status = error.what(); }
+                        redraw = true;
+                        break;
+                    }
+                    if (event.user.code == videoDialog) {
+                        if (!choosingVideo) break;
+                        choosingVideo = false;
+                        if (chosen.empty()) break;
+                        try {
+                            if (untitled || sceneDirty()) throw std::runtime_error("Save the scene before exporting");
+                            if (SDL_strcasecmp(chosen.extension().u8string().c_str(), ".mp4") != 0) {
+                                chosen += ".mp4";
+                                if (fs::exists(chosen))
+                                    throw std::runtime_error("Choose the full .mp4 filename to confirm replacement");
+                            }
+                            videoExport.start(path, chosen);
+                            status = "Exporting animation";
+                        } catch (const std::exception& error) {
+                            status = error.what();
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    auto path = std::move(chosen);
+                    if (navigator || transformMenu || interactive || inlineEdit) break;
+                    if (event.user.code == imageDialog) {
+                        try {
+                            addImage(path);
+                            chooseImage();
+                        } catch (const std::exception& error) { status=error.what(); redraw=true; }
+                    } else if (event.user.code == sceneDialog) {
+                        if (isFbxFile(path)) {
+                            addFbx(path, selected);
+                        } else switchDocument({std::move(path)});
+                    } else if (event.user.code == shaderDialog) {
+                        assign(path);
+                    }
+                    break;
+                }
+                case SDL_EVENT_TEXT_INPUT:
+                    if (navigator && event.text.text && (files ? fileSearch : std::string_view(event.text.text) != " ")) {
+                        navigator->append(activeTree(), event.text.text);
+                        if (!files) rememberNodeSearch();
+                        redraw = true;
+                    } else if (inlineEdit && inlineEdit->target == EditTarget::name && event.text.text) {
+                        const std::string_view input(event.text.text);
+                        if (input.find_first_of("\r\n\t") == std::string_view::npos) {
+                            inlineEdit->text.insert(inlineEdit->caret, input);
+                            inlineEdit->caret += input.size();
+                            redraw = true;
+                        }
+                    }
+                    break;
+                case SDL_EVENT_KEY_UP:
+                    heldModifiers = event.key.mod;
+                    if (run && run->ruleKey(event.key.key, false, frame)) redraw = true;
+                    break;
+                case SDL_EVENT_KEY_DOWN: {
+                    heldModifiers = event.key.mod;
+                    if (!event.key.repeat) finishViewGesture();
+                    const auto key = event.key.key;
+                    if (projectNotes) {
+                        if (!event.key.repeat && (key == SDLK_F4 || key == SDLK_ESCAPE)) {
+                            projectNotes.reset();
+                            status.clear();
+                            redraw = true;
+                        } else if (projectNotes->key(key)) redraw = true;
+                        break;
+                    }
+                    if (key == SDLK_F4 && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI))) {
+                        if (!event.key.repeat && !navigator && !transformMenu && !inlineEdit && !transformMode &&
+                            !SDL_GetMouseState(nullptr, nullptr)) {
+                            try {
+                                if (app.projectText.empty()) throw std::runtime_error("Set project_text in the scene SETTINGS section to show notes");
+                                if (!overlayFonts.hasFont()) throw std::runtime_error("Project notes require a BDF overlay font");
+                                projectNotes.emplace(readTextFile(app.projectText));
+                                if (run) run->clearRuleInput(frame);
+                                status = "Project notes | F4 or Esc to close";
+                            } catch (const std::exception& error) {
+                                status = error.what();
+                            }
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    const bool findNode = key == SDLK_F &&
+                        (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) &&
+                        !(event.key.mod & SDL_KMOD_ALT);
+                    const bool repeatFind = key == SDLK_F3 &&
+                        !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
+                    const int findDirection = event.key.mod & SDL_KMOD_SHIFT ? -1 : 1;
+                    if (navigator) {
+                        if (files && findNode) {
+                            fileSearch = SDL_StartTextInput(window);
+                            redraw = true;
+                            break;
+                        }
+                        if (files && !fileSearch && key == SDLK_W && !event.key.repeat) {
+                            chooseWorkspaceItem(true);
+                            break;
+                        }
+                        if (repeatFind && files) {
+                            navigator->findNext(activeTree(), navigator->searchQuery(), navigator->current(), findDirection);
+                            redraw = true;
+                            break;
+                        }
+                        if (repeatFind) { continueNodeSearch(findDirection); break; }
+                        switch (key) {
+                        case SDLK_ESCAPE:
+                            if (files && fileSearch) {
+                                fileSearch = false;
+                                SDL_StopTextInput(window);
+                            } else closeNavigator();
+                            break;
+                        case SDLK_BACKSPACE:
+                            if (!files || fileSearch) {
+                                navigator->backspace(activeTree());
+                                if (!files) rememberNodeSearch();
+                                break;
+                            }
+                            [[fallthrough]];
+                        case SDLK_LEFT:
+                            if (files) {
+                                const auto folder = files->folder();
+                                if (folder != folder.root_path()) browseFolder(folder.parent_path(), folder == workspaceRoot);
+                            } else navigator->branch(activeTree(), false);
+                            break;
+                        case SDLK_UP: navigator->move(-1); break;
+                        case SDLK_DOWN: navigator->move(1); break;
+                        case SDLK_RIGHT:
+                            if (files) {
+                                const int i = navigator->current();
+                                if (i >= 0 && files->at(i).directory && !event.key.repeat) chooseWorkspaceItem(false);
+                            } else navigator->branch(activeTree(), true);
+                            break;
+                        case SDLK_SPACE:
+                        case SDLK_RETURN:
+                        case SDLK_KP_ENTER: {
+                            if (files) {
+                                if (key != SDLK_SPACE && !event.key.repeat) chooseWorkspaceItem(false);
+                                break;
+                            }
+                            const bool extend = key == SDLK_SPACE;
+                            const int node = navigator->current();
+                            if (node < 0 || event.key.repeat) break;
+                            const bool group = std::any_of(scene.objects.begin(), scene.objects.end(),
+                                [node](const Object& object) { return object.parent == node; });
+                            selectNode(node, group, extend);
+                            if (!extend) closeNavigator();
+                            break;
+                        }
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if (keyDrag || rangeDrag || timelinePanX) {
+                        if (key == SDLK_ESCAPE) {
+                            keyDrag.reset();
+                            rangeDrag.reset();
+                            timelinePanX.reset();
+                            status.clear();
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (recordHud && transformMenu) {
+                        try {
+                            if (key==SDLK_ESCAPE) finishRecordHud(false);
+                            else if (!event.key.repeat && (key==SDLK_RETURN || key==SDLK_KP_ENTER))
+                                finishRecordHud(transformMenu->choice()!="Cancel");
+                            else if (!event.key.repeat && key==SDLK_SPACE) toggleRecordRow();
+                            else transformMenu->key(key,event.key.mod);
+                        } catch (const std::exception& error) { status=error.what(); }
+                        redraw=true; break;
+                    }
+                    if (transformMenu) {
+                        if (key == SDLK_ESCAPE) {
+                            if (!event.key.repeat) {
+                                transformMenu.reset(); placingClip=false; pressedClipRow.reset(); clipPress.reset(); clipDrop.reset();
+                                status.clear();
+                            }
+                        } else if (transformMenu->choosing() && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
+                            if (!event.key.repeat) {
+                                if (placingClip) chooseClip(event.key.mod & SDL_KMOD_SHIFT, frame);
+                                else confirmObjectChoice();
+                            }
+                        } else {
+                            transformMenu->key(key, event.key.mod);
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if(!interactive && !renderView && !inlineEdit && !transformMode && !navigator && !meshEdit) {
+                        if (editStrip < 0 && stripSelection >= 0 && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
+                            if (!event.key.repeat) openStrip(stripSelection);
+                            break;
+                        }
+                        if(key==SDLK_ESCAPE && editStrip>=0) {
+                            closeClip(); status.clear(); break;
+                        }
+                        const bool retiming = (key==SDLK_LEFT || key==SDLK_RIGHT) && (event.key.mod & SDL_KMOD_SHIFT);
+                        if (auto clip = activeMaterialClip(); clip && !(event.key.mod & (SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI)) &&
+                            (retiming || key==SDLK_UP || key==SDLK_DOWN || key==SDLK_K || key==SDLK_E || key==SDLK_DELETE)) {
+                            try {
+                                if (key == SDLK_UP || key == SDLK_DOWN) {
+                                    const int count = static_cast<int>(scene.materials.at(clip->material).properties.size());
+                                    propertyRow = std::clamp(propertyRow+(key==SDLK_DOWN?1:-1),0,std::max(0,count-1));
+                                    const int visible = std::max(1,(bar-timelineHeight)/keyTrackHeight);
+                                    trackScroll = std::clamp(trackScroll,propertyRow-visible+1,propertyRow);
+                                } else if (key == SDLK_K || key == SDLK_E) {
+                                    if (!event.key.repeat) editClipProperty(key==SDLK_K);
+                                } else if (key == SDLK_DELETE) {
+                                    auto keys=clip->keys;
+                                    if (keys.count(frame) && keys.at(frame).erase(activeProperty())) {
+                                        if (keys.at(frame).empty()) keys.erase(frame);
+                                        changeClipKeys(std::move(keys));
+                                    }
+                                } else if (retiming)
+                                    retimeProperty(frame,frame+(key==SDLK_LEFT?-1:1));
+                            } catch (const std::exception& error) { status=error.what(); }
+                            redraw=true; break;
+                        }
+                        if (editStrip >= 0 && strips[editStrip].source == StripSource::placed &&
+                            (key == SDLK_LEFT || key == SDLK_RIGHT) && (event.key.mod & SDL_KMOD_SHIFT)) {
+                            const auto& placement = stripPlacement(strips[editStrip]);
+                            if (!placement.node.empty()) {
+                                const auto& keys = scene.clips.at(placement.clip).keys;
+                                for (size_t i = 1; i < keys.size(); ++i)
+                                    if (frame == placement.start + static_cast<int>(std::lround(keys[i].frame * scene.fps / 1000))) {
+                                        retimeClipKey(static_cast<int>(i), frame + (key == SDLK_LEFT ? -1 : 1));
+                                        break;
+                                    }
+                            }
+                            break;
+                        }
+                        if(editStrip<0 && bar>timelineHeight && !strips.empty() && (key==SDLK_UP || key==SDLK_DOWN) && !(event.key.mod & (SDL_KMOD_CTRL|SDL_KMOD_SHIFT|SDL_KMOD_ALT|SDL_KMOD_GUI))) {
+                            stripSelection=std::clamp(stripSelection+(key==SDLK_DOWN?1:-1),0,static_cast<int>(strips.size())-1);
+                            const int visibleRows = (bar - timelineHeight) / keyTrackHeight;
+                            trackScroll = std::clamp(trackScroll, stripSelection-visibleRows+1, stripSelection);
+                            status=strips[stripSelection].name;redraw=true;break;
+                        }
+                        if(editStrip<0 && stripSelection>=0 && (key==SDLK_LEFT || key==SDLK_RIGHT) && (event.key.mod&SDL_KMOD_SHIFT)) {
+                            moveStrip(stripSelection,key==SDLK_LEFT?-1:1);break;
+                        }
+                    }
+                    if (inlineEdit && inlineEdit->picker) {
+                        if (key == SDLK_ESCAPE) {
+                            inlineEdit->picker.reset();
+                            status = "Tab color picker | Enter confirm | Esc cancel";
+                        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) confirmMaterialValue();
+                        else pickerAction(inlineEdit->picker->key(key));
+                        redraw=true; break;
+                    }
+                    if (inlineEdit && inlineEdit->components >= 3 && key == SDLK_TAB) {
+                        openColorPicker(); break;
+                    }
+                    if (inlineEdit) {
+                        auto& text = inlineEdit->text;
+                        auto& caret = inlineEdit->caret;
+                        if (inlineEdit->target == EditTarget::clipName && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                            char ch=0;
+                            if (key>=SDLK_A && key<=SDLK_Z)
+                                ch=static_cast<char>(((event.key.mod & SDL_KMOD_SHIFT)!=0) != ((event.key.mod & SDL_KMOD_CAPS)!=0) ? 'A'+key-SDLK_A : key);
+                            else if (key>=SDLK_0 && key<=SDLK_9) ch=static_cast<char>(key);
+                            else if (key==SDLK_MINUS) ch=(event.key.mod & SDL_KMOD_SHIFT) ? '_' : '-';
+                            if (ch) { text.insert(caret++,1,ch); redraw=true; break; }
+                        }
+                        if (inlineEdit->target != EditTarget::name && inlineEdit->target != EditTarget::clipName) {
+                            char digit = '\0';
+                            if (key >= SDLK_0 && key <= SDLK_9) digit = static_cast<char>(key);
+                            if (key == SDLK_KP_0) digit = '0';
+                            if (key >= SDLK_KP_1 && key <= SDLK_KP_9)
+                                digit = static_cast<char>('1' + key - SDLK_KP_1);
+                            if (key == SDLK_MINUS || key == SDLK_KP_MINUS) digit = '-';
+                            if (inlineEdit->target == EditTarget::materialValue || inlineEdit->target == EditTarget::uv) {
+                                if (key == SDLK_UP || key == SDLK_DOWN) {
+                                    if (!event.key.repeat && inlineEdit->target != EditTarget::uv) cycleMaterialProperty(key == SDLK_DOWN);
+                                    break;
+                                }
+                                if (key == SDLK_PERIOD || key == SDLK_KP_PERIOD || key == SDLK_KP_DECIMAL) digit = '.';
+                                if (key == SDLK_COMMA) digit = ',';
+                                if (key == SDLK_SPACE) digit = ' ';
+                                if (key == SDLK_E) digit = 'e';
+                                if (key == SDLK_PLUS || key == SDLK_KP_PLUS) digit = '+';
+                            }
+                            if (digit && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                                if (std::exchange(inlineEdit->replaceOnInput, false)) {
+                                    text.clear();
+                                    caret = 0;
+                                }
+                                text.insert(caret++, 1, digit);
+                                redraw = true;
+                                break;
+                            }
+                        }
+                        if (key == SDLK_ESCAPE) {
+                            stopInlineEdit();
+                        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                            if (!event.key.repeat) {
+                                if (inlineEdit->target == EditTarget::clipName) {
+                                    try { createClip(inlineEdit->text,inlineEdit->material); stopInlineEdit(); }
+                                    catch (const std::exception& error) { status=error.what(); redraw=true; }
+                                } else if (inlineEdit->target == EditTarget::name) confirmNameEdit();
+                                else if (inlineEdit->target == EditTarget::materialValue) confirmMaterialValue();
+                                else if (inlineEdit->target==EditTarget::uv) {
+                                    auto values=inlineEdit->text;
+                                    std::replace(values.begin(),values.end(),',',' ');
+                                    std::istringstream input(values);
+                                    input.imbue(std::locale::classic());
+                                    float u,v;
+                                    try {
+                                        if (!(input>>u>>v) || !(input>>std::ws).eof()) throw std::runtime_error("Enter U, V");
+                                        setUv(selected,uvCorner,u,v);
+                                        stopInlineEdit();
+                                    } catch (const std::exception& error) { status=error.what(); }
+                                } else confirmFrameEdit();
+                            }
+                        } else {
+                            if (bitgui::editTextKey(text, caret, key))
+                                inlineEdit->replaceOnInput = false;
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (selectedMaterialKey && key == SDLK_E &&
+                        !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                        if (!event.key.repeat) editMaterialValue(*selectedMaterialKey);
+                        break;
+                    }
+                    if (editSelectedKey) {
+                        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                            if (!event.key.repeat) {
+                                auto edit = std::move(editSelectedKey);
+                                clearKeyEditTarget();
+                                edit();
+                            }
+                            break;
+                        }
+                        clearKeyEditTarget();
+                    }
+                    if (key == SDLK_F1) {
+                        if (!event.key.repeat && !openHelp()) {
+                            status = "Could not open ToyFix help";
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    const auto shortcutMods = event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
+                    if (!transformMode && key == SDLK_F9 && !shortcutMods) {
+                        if (!event.key.repeat) {
+                            visualKeys = true;
+                            objectKeys = false;
+                            viewKeys.clear();
+                            status = "Viewport settings | F font, S snap, A antialiasing, P postprocessing";
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (visualKeys) {
+                        if (event.key.repeat) break;
+                        visualKeys = false;
+                        status.clear();
+                        redraw = true;
+                        if (key == SDLK_F && !shortcutMods) {
+                            status = overlayFonts.cycle();
+                            break;
+                        }
+                        if (key == SDLK_A && !shortcutMods) {
+                            if (!overlayFonts.hasFont()) { status = "No HUD font available"; break; }
+                            std::vector<bitgui::NumericHudMenu::Row> rows;
+                            for (int count : renderer.msaa.supported()) rows.emplace_back(sampleLabel(count));
+                            transformMenu.emplace("MSAA", std::move(rows), "Up/Down choose   Enter apply   Esc cancel");
+                            transformMenu->highlight(sampleLabel(app.msaaSamples));
+                            choiceMenu = ChoiceMenu::msaa;
+                            placingClip = recordHud = false;
+                            break;
+                        }
+                        if (key == SDLK_S && !shortcutMods) {
+                            vertexSnap = !vertexSnap;
+                            status = vertexSnap ? "Vertex snapping on" : "Vertex snapping off";
+                            break;
+                        }
+                        if (key == SDLK_P && !shortcutMods) {
+                            try {
+                                if (!livePostprocess) {
+                                    if (app.postprocessShader.empty())
+                                        throw std::runtime_error("Set postprocess_shader in the scene SETTINGS section first");
+                                    renderer.setPostprocess(app.postprocessShader);
+                                }
+                                livePostprocess = !livePostprocess;
+                                status = livePostprocess ? "Postprocessing on" : "Postprocessing off";
+                            } catch (const std::exception& error) {
+                                status = error.what();
+                            }
+                            break;
+                        }
+                        if (key == SDLK_ESCAPE) break;
+                    }
+                    const bool shiftOnly = (shortcutMods & SDL_KMOD_SHIFT) && !(shortcutMods & ~SDL_KMOD_SHIFT);
+                    if (!transformMode && !(shortcutMods & ~SDL_KMOD_SHIFT)) {
+                        const auto symbol = SDL_GetKeyFromScancode(event.key.scancode, event.key.mod, false);
+                        if (symbol == SDLK_LESS || symbol == SDLK_GREATER) {
+                            if (!event.key.repeat) {
+                                std::vector<std::string> cameras{""};
+                                for (const auto& node : scene.objects)
+                                    if (node.isCamera()) cameras.push_back(node.name);
+                                const int index = scene.inspectionCameraNode();
+                                const auto current = index < 0 ? scene.inspectionCamera : scene.objects[index].name;
+                                auto at = std::find(cameras.begin(), cameras.end(), current) - cameras.begin();
+                                inspectCamera(cameras[(at + (symbol == SDLK_GREATER ? 1 : cameras.size()-1)) % cameras.size()]);
+                                viewKeys.clear();
+                                redraw = true;
+                            }
+                            break;
+                        }
+                        if (key == SDLK_V && !shortcutMods && !event.key.repeat) {
+                            toggleInspectionCamera();
+                            redraw = true;
+                            if (renderView || interactive) break;
+                        }
+                    }
+                    if (interactive && run && !event.key.repeat && !shortcutMods && key == SDLK_F7) {
+                        restartInteractive();
+                        break;
+                    }
+                    if (interactive && run && !event.key.repeat && !shortcutMods && key == SDLK_F8) {
+                        if (!interactivePause) status = "Press P to pause before stepping physics";
+                        else {
+                            try {
+                                if (transformMode) endTransform(false);
+                                restorePausedPoses(true);
+                                run->tick(scene, frame, playing, true);
+                                if (const auto sample = run->animationFrame()) {
+                                    frame = static_cast<int>(*sample);
+                                    if (frame == last) playing = false;
+                                }
+                                pauseCurrentRun();
+                                status = "Stepped one physics tick";
+                            } catch (const std::exception& error) {
+                                status = error.what();
+                            }
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if (interactive && !event.key.repeat && key == SDLK_P && !shortcutMods) {
+                        if (transformMode) endTransform(false);
+                        try {
+                            if (!run || !run->canPause())
+                                throw std::runtime_error("Actor pause is available in Bullet3 rigid-body scenes");
+                            if (interactivePause) {
+                                restorePausedPoses(true);
+                                status.clear();
+                            } else {
+                                pauseCurrentRun();
+                                status = run->physicsEngine() ? "Select a dynamic box to move, rotate, or scale" : "F8 advances one simulation step";
+                            }
+                        } catch (const std::exception& error) {
+                            status = error.what();
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if (interactive && !(interactivePause && transformMode)) {
+                        const bool confirmRecording=!shortcutMods && (key==SDLK_RETURN || key==SDLK_KP_ENTER) &&
+                            run && run->recordingCount;
+                        if (!confirmRecording && !interactivePause && !shortcutMods && run && run->ruleKey(key, true, frame, event.key.repeat)) {
+                            redraw = true;
+                            break;
+                        }
+                        if (interactivePause && !event.key.repeat && !shortcutMods &&
+                            (key == SDLK_M || key == SDLK_R || key == SDLK_S)) {
+                            if (selected >= 0 && run->canRepose(static_cast<size_t>(selected))) {
+                                transformMode = static_cast<char>(key);
+                                rotationNode = scene.objects[selected].name;
+                                rotationAngle.clear();
+                                transformPrompt();
+                            } else status = "Select a dynamic box first";
+                            redraw = true;
+                            break;
+                        }
+                        if (!event.key.repeat && key == SDLK_ESCAPE) {
+                            leaveInteractive();
+                            seek(editFrame);
+                            if (editPlaying) {
+                                playing = true;
+                                startFrame = frame;
+                                start = Clock::now();
+                            }
+                            status.clear();
+                        } else if (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
+                            pageZoom(key, event.key.mod, event.key.repeat);
+                        } else if (!event.key.repeat && key == SDLK_SPACE && !interactivePause && (!run || !run->skinOverride())) {
+                            togglePlayback();
+                        } else if (!event.key.repeat && confirmRecording && run->recordingTake()) {
+                            const auto* take = run->recordedTake();
+                            if (!take) status = "Let the run play before baking";
+                            else {
+                                auto recorded = std::make_shared<RecordedClip>();
+                                for (const auto& [node, track] : take->tracks) {
+                                    const auto& o = scene.objects[node];
+                                    recorded->tracks.emplace(o.sidecarName.empty() ? o.name : o.sidecarName, track);
+                                }
+                                recorded->drivers = take->materials;
+                                auto before = scene.sequence;
+                                std::string name;
+                                for (int i=1;;++i) {
+                                    name="Take_"+std::to_string(i);
+                                    if (!scene.sequence.takes.count(name) && !scene.clips.count(name) && !scene.sequence.materialClips.count(name)) break;
+                                }
+                                const auto firstActor=static_cast<int>(take->tracks.front().first);
+                                scene.sequence.takes.emplace(name,recorded);
+                                leaveInteractive();
+                                history.record(scene.objects,-1,{}, {}, {},std::move(before));
+                                selectNode(firstActor,false,false);
+                                showClips(name);
+                                status = "Baked " + name;
+
+                            }
+                            redraw = true;
+                        } else if (!event.key.repeat && confirmRecording && run->recordingRagdoll()) {
+                            try {
+                                auto baked = run->bakeRagdoll();
+                                if (!baked) throw std::runtime_error("Click " + run->ragdollNodeName() + " and let it fall before baking");
+                                auto& object = scene.objects[baked->node];
+                                history.record(scene.objects);
+                                object.skin = std::move(baked->skin);
+                                const auto name="Skin / "+object.skin->clips[baked->placement.clip].name;
+                                leaveInteractive();
+                                selectNode(static_cast<int>(baked->node), false, false);
+                                showClips(name);
+                                status = "Baked "+name;
+                            } catch (const std::exception& error) {
+                                status = error.what();
+                            }
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (!transformMode && !renderView && (findNode || repeatFind)) {
+                        if (!event.key.repeat) {
+                            if (repeatFind) continueNodeSearch(findDirection);
+                            else openNavigator();
+                        }
+                        break;
+                    }
+                    if (!transformMode && key == SDLK_T && (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+                        if (!event.key.repeat) {
+                            timelineVisible = !timelineVisible;
+                            if (!timelineVisible) clearStripSelection();
+                            scrubbing = false;
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (!transformMode && key == SDLK_F12) {
+                        if (!event.key.repeat && !shortcutMods) {
+                            scene.previewKey.reset();
+                            closeClip();
+                            renderView = !renderView;
+                            panning = orbiting = false;
+                            status = renderView ? "Render view | F12 or Esc to leave" : "";
+                            redraw = true;
+                        } else if (!event.key.repeat && (shortcutMods & SDL_KMOD_SHIFT) &&
+                                   !(shortcutMods & ~SDL_KMOD_SHIFT) && !choosingVideo) {
+                            if (videoExport.running()) status = "An animation export is already running";
+                            else if (untitled || sceneDirty()) status = "Save the scene before exporting";
+                            else {
+                                static const SDL_DialogFileFilter filter[] = {{"MP4 video", "mp4"}};
+                                auto output = path;
+                                output.replace_extension(".mp4");
+                                const auto suggested = output.u8string();
+                                choosingVideo = true;
+                                static int videoCode = videoDialog;
+                                SDL_ShowSaveFileDialog(saveDialogResult, &videoCode, window, filter, 1, suggested.c_str());
+                            }
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (renderView) {
+                        if (event.key.repeat && (key == SDLK_SPACE || key == SDLK_ESCAPE)) break;
+                        switch (key) {
+                        case SDLK_ESCAPE: renderView = false; status.clear(); redraw = true; break;
+                        case SDLK_SPACE: togglePlayback(); break;
+                        case SDLK_LEFT: seek(frame - 1); break;
+                        case SDLK_RIGHT: seek(frame + 1); break;
+                        case SDLK_HOME: seek(0); break;
+                        case SDLK_END: seek(last); break;
+                        }
+                        break;
+                    }
+                    if (!transformMode && key == SDLK_F2) {
+                        if (event.key.repeat) break;
+                        objectKeys = visualKeys = false;
+                        viewKeys.clear();
+                        if (selected < 0) {
+                            status = "Select a node to rename";
+                        } else {
+                            startInlineEdit(EditTarget::name, scene.objects[selected].name);
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if (!transformMode && !renderView && key==SDLK_F6 && !shortcutMods && !event.key.repeat) {
+                        try { openRecordHud(); } catch(const std::exception& error) { status=error.what(); }
+                        redraw=true; break;
+                    }
+                    if (!transformMode && key == SDLK_F5 && (!shortcutMods || shiftOnly)) {
+                        if (!event.key.repeat) {
+                            try { enterInteractive(shiftOnly); }
+                            catch (const std::exception& error) { status = error.what(); }
+                        }
+                        break;
+                    }
+                    if (!transformMode && newSceneShortcut(event.key)) {
+                        if (!event.key.repeat) switchDocument({{}, false, true});
+                        break;
+                    }
+                    if (!transformMode && !(shortcutMods & SDL_KMOD_ALT) && key == SDLK_O &&
+                        (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+                        if (!event.key.repeat) {
+                            objectKeys = visualKeys = false;
+                            viewKeys.clear();
+                            if (shortcutMods & SDL_KMOD_SHIFT) openNavigator(true);
+                            else chooseFile(window, false);
+                        }
+                        break;
+                    }
+                    if (objectKeys) {
+                        if (event.key.repeat) break;
+                        objectKeys = false;
+                        status.clear();
+                        redraw = true;
+                        if (key == SDLK_ESCAPE) break;
+                        if (key == SDLK_C && !shortcutMods && selected >= 0 &&
+                            secondarySelection.empty() && scene.objects[selected].isCamera()) {
+                            showClips();
+                            break;
+                        }
+                        if (key == SDLK_E && !shortcutMods) {
+                            if(selected<0 || !scene.materials.count(scene.objects[selected].material)) {
+                                status="Select a mesh with a material"; break;
+                            }
+                            const auto& material=scene.materials.at(scene.objects[selected].material);
+                            std::vector<bitgui::NumericHudMenu::Row> rows;
+                            for(const auto& entry:material.properties)
+                                if(!material.imageSlot(entry.first)) rows.emplace_back(entry.first);
+                            if(rows.empty()) { status="This material has no numeric properties"; break; }
+                            transformMenu.emplace(scene.objects[selected].material,std::move(rows),"Up/Down choose   Enter edit   Esc cancel");
+                            choiceMenu=ChoiceMenu::baseProperty; placingClip=false;
+                            break;
+                        }
+                        if (key == SDLK_T && !shortcutMods) { openTextureSlots(); break; }
+                        if (key == SDLK_M && !shortcutMods) { openMaterialHud(); break; }
+                        if (key == SDLK_A && !shortcutMods) {
+                            if (selected >= 0 && !groupSelected && !scene.objects[selected].batches.empty())
+                                chooseFile(window, true);
+                            else status = "Select a mesh to assign a shader";
+                            break;
+                        }
+                        if (key == SDLK_P && !shortcutMods) {
+                            assign({});
+                            break;
+                        }
+                        if (key == SDLK_S && !shortcutMods) {
+                            if (selected < 0 || groupSelected || scene.objects[selected].batches.empty()) {
+                                status = "Select a mesh for smoothing";
+                            } else {
+                                try {
+                                    auto before = scene.objects;
+                                    auto changed = scene.objects[selected];
+                                    const bool smooth = !changed.smoothShading.value_or(false);
+                                    changed.smoothShading = smooth;
+                                    renderer.prepareMesh(changed);
+                                    scene.objects[selected] = std::move(changed);
+                                    history.record(std::move(before));
+                                    status = smooth ? "Smooth shading" : "Flat shading";
+                                } catch (const std::exception& error) {
+                                    status = error.what();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (meshEdit && selected>=0 && key==SDLK_U && !shortcutMods && !transformMode) {
+                        openUvCorners(); break;
+                    }
+                    if (key == SDLK_TAB && !event.key.repeat) {
+                        if (transformMode) endTransform(false);
+                        scene.previewKey.reset();
+                        poseMode = false;
+                        selectedKeys.clear();
+                        if (meshEdit) {
+                            leaveMeshEdit();
+                            status.clear();
+                        } else if (selected >= 0 && scene.objects[selected].skin) {
+                            status = "Character skin geometry is edited in its source file";
+                        } else if (selected >= 0 && !groupSelected &&
+                                   !scene.objects[selected].batches.empty()) {
+                            meshEdit = true;
+                            status = "Vertex edit: click, Shift+click, A select all, M move, S scale";
+                        } else {
+                            status = "Select a mesh to edit vertices";
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if ((event.key.mod & SDL_KMOD_CTRL) && (key == SDLK_Z || key == SDLK_Y)) {
+                        if (!event.key.repeat) {
+                            viewKeys.clear();
+                            visualKeys = false;
+                            stepHistory(key == SDLK_Y || (event.key.mod & SDL_KMOD_SHIFT));
+                        }
+                        break;
+                    }
+                    if (transformMode) {
+                        if (key == SDLK_ESCAPE) {
+                            endTransform(false);
+                        } else if (!transformDragging) {
+                            if (key == SDLK_X || key == SDLK_Y || key == SDLK_Z) {
+                                rotationAxis = static_cast<char>(key);
+                                transformPrompt();
+                            } else if (usesAxisSteps() &&
+                                       (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_LEFT || key == SDLK_RIGHT)) {
+                                const bool rotating = transformMode == 'r';
+                                auto& step = transformSteps[rotating ? 1 : 0];
+                                try {
+                                    if (key == SDLK_UP || key == SDLK_DOWN) {
+                                        const auto next = std::ldexp(step, key == SDLK_UP ? 1 : -1);
+                                        if (std::isfinite(next) && next > 0) step = next;
+                                    } else {
+                                        const bool positive = rotating ? key == SDLK_LEFT : key == SDLK_RIGHT;
+                                        applyKeyboardTransform(positive ? step : -step);
+                                    }
+                                    transformPrompt();
+                                } catch (const std::exception& error) {
+                                    status = error.what();
+                                }
+                            } else if (key == SDLK_UP || key == SDLK_DOWN) {
+                                const int type = transformMode == 'm' ? 0 : transformMode == 'r' ? 1 : 2;
+                                float amount = type == 2 ? 1.0f : 0.0f;
+                                if (!rotationAngle.empty()) {
+                                    std::istringstream input(rotationAngle);
+                                    input.imbue(std::locale::classic());
+                                    if (!(input >> std::noskipws >> amount) || !input.eof()) break;
+                                }
+                                const float value = amount + (key == SDLK_UP ? transformSteps[type] : -transformSteps[type]);
+                                if (std::isfinite(value) && (type != 2 || value > 0)) rotationAngle = bitgui::formatHudNumber(value);
+                                transformPrompt();
+                            } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                                if (usesAxisSteps() && rotationAngle.empty()) {
+                                    endTransform(true);
+                                    break;
+                                }
+                                std::istringstream value(rotationAngle);
+                                value.imbue(std::locale::classic());
+                                float amount;
+                                if (!(value >> amount) || !value.eof() || !std::isfinite(amount)) {
+                                    status = "Enter a numeric transform value";
+                                } else {
+                                    try {
+                                        applyKeyboardTransform(amount);
+                                        endTransform(true);
+                                    } catch (const std::exception& error) {
+                                        status = error.what();
+                                    }
+                                }
+                            } else {
+                                char digit = '\0';
+                                if (key >= SDLK_0 && key <= SDLK_9) digit = static_cast<char>(key);
+                                if (key == SDLK_KP_0) digit = '0';
+                                if (key >= SDLK_KP_1 && key <= SDLK_KP_9)
+                                    digit = static_cast<char>('1' + key - SDLK_KP_1);
+                                if (digit && rotationAngle.size() < 24) rotationAngle += digit;
+                                else if ((key == SDLK_MINUS || key == SDLK_KP_MINUS) && !event.key.repeat) {
+                                    if (!rotationAngle.empty() && rotationAngle.front() == '-')
+                                        rotationAngle.erase(0, 1);
+                                    else rotationAngle.insert(0, 1, '-');
+                                } else if (key == SDLK_PERIOD || key == SDLK_KP_PERIOD || key == SDLK_KP_DECIMAL) {
+                                    if (rotationAngle.find('.') == std::string::npos) rotationAngle += '.';
+                                } else if (key == SDLK_BACKSPACE && !rotationAngle.empty()) {
+                                    rotationAngle.pop_back();
+                                }
+                                transformPrompt();
+                            }
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (!viewKeys.empty() && event.key.repeat) break;
+                    if (key == SDLK_V && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                        if (!event.key.repeat) viewKeys = "v";
+                        break;
+                    }
+                    if (!viewKeys.empty()) {
+                        if (key >= SDLK_A && key <= SDLK_Z)
+                            viewKeys += static_cast<char>(key);
+                        else
+                            viewKeys.clear();
+                        if (viewKeys == "vf" || viewKeys == "vb" || viewKeys == "vt" ||
+                            viewKeys == "vl" || viewKeys == "vr") break;
+
+                        const bool cancel = key == SDLK_ESCAPE;
+                        if (viewKeys == "vre") {
+                            scene.inspectionCamera.clear();
+                            viewKeys.clear();
+                            auto before = std::exchange(nav, Navigation{});
+                            if (!(before == nav)) history.recordView(std::move(before), nav);
+                            status.clear();
+                            redraw = true;
+                            break;
+                        }
+                        std::optional<Matrix> orientation;
+                        if (viewKeys == "vfr") orientation = identityMatrix;
+                        if (viewKeys == "vba") orientation = axisRotation(1, 180);
+                        if (viewKeys == "vto") orientation = axisRotation(0, 90);
+                        if (viewKeys == "vbo") orientation = axisRotation(0, -90);
+                        if (viewKeys == "vle") orientation = axisRotation(1, 90);
+                        if (viewKeys == "vri") orientation = axisRotation(1, -90);
+                        viewKeys.clear();
+                        if (cancel) break;
+                        if (orientation) {
+                            auto before = nav;
+                            scene.inspectionCamera.clear();
+                            if (frameSelection(nav, false)) {
+                                nav.focus->framed = true;
+                                nav.viewOrientation = *orientation;
+                                nav.yaw = nav.pitch = nav.x = nav.y = 0;
+                                history.recordView(std::move(before), nav);
+                                status.clear();
+                            } else {
+                                status = "No geometry to frame";
+                            }
+                            redraw = true;
+                            break;
+                        }
+                    }
+                    switch (key) {
+                    case SDLK_ESCAPE:
+                        if (!event.key.repeat) selectNode(-1, false, false);
+                        break;
+                    case SDLK_I:
+                        if (!event.key.repeat && overlayFonts.hasFont() &&
+                            !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT))) {
+                            placingClip=false;
+                            transformMenu.emplace("Transform steps", std::vector<bitgui::NumericHudMenu::Row>{
+                                {"Translation", transformSteps[0]},
+                                {"Rotation (degrees)", transformSteps[1]},
+                                {"Scaling", transformSteps[2]}
+                            });
+                            playing = scrubbing = panning = orbiting = false;
+                            status = "Transform steps | Up/Down choose, Enter save, Esc close";
+                            redraw = true;
+                        }
+                        break;
+                    case SDLK_SPACE:
+                        if (!event.key.repeat) togglePlayback();
+                        break;
+                    case SDLK_LEFT: seek(frame - 1); break;
+                    case SDLK_RIGHT: seek(frame + 1); break;
+                    case SDLK_PAGEUP:
+                    case SDLK_PAGEDOWN:
+                        pageZoom(key, event.key.mod, event.key.repeat);
+                        break;
+                    case SDLK_HOME:
+                        if (!event.key.repeat) {
+                            if (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
+                                seek(0);
+                            } else if (!(event.key.mod & SDL_KMOD_ALT)) {
+                                status = navigate([&](Navigation& n) {
+                                    return frameSceneExtents(scene, frame, n, view.width, view.height, bar);
+                                }) ? "" : "No geometry to frame";
+                                redraw = true;
+                            }
+                        }
+                        break;
+                    case SDLK_END: seek(last); break;
+                    case SDLK_C:
+                        if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                            if (event.key.mod & SDL_KMOD_SHIFT) setCameraCut(frame, {});
+                            else if (selected >= 0 && secondarySelection.empty() && scene.objects[selected].isCamera())
+                                setCameraCut(frame, scene.objects[selected].name);
+                            else showClips();
+                            redraw = true;
+                        }
+                        break;
+                    case SDLK_K:
+                        if (!event.key.repeat && !shortcutMods && scene.previewClip && !scene.previewClip->node.empty()) {
+                            setKey();
+                            redraw = true;
+                        }
+                        break;
+                    case SDLK_E:
+                        if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)))
+                            redraw |= changeSelectedKeys(false);
+                        break;
+                    case SDLK_DELETE:
+                        if (!event.key.repeat && editStrip<0 && stripSelection>=0 && strips[stripSelection].source==StripSource::placed)
+                            removePlacement(strips[stripSelection].index);
+                        else if (!event.key.repeat && editStrip<0 && !previewSkin && stripSelection>=0 &&
+                                 strips[stripSelection].source==StripSource::skin) {
+                            history.record(scene.objects);
+                            scene.objects[strips[stripSelection].index].skinPlacement.reset();
+                            stripSelection=-1;
+                            redraw=true;
+                        } else if (!event.key.repeat) redraw |= changeSelectedKeys(true);
+                        break;
+                    case SDLK_O:
+                        if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                            objectKeys = true;
+                            status = selected >= 0 && secondarySelection.empty() && scene.objects[selected].isCamera()
+                                ? "Object | C camera clips" : "Object | M material, T textures, A shader, S smoothing, P restore Phong";
+                            redraw = true;
+                        }
+                        break;
+                    case SDLK_A:
+                        if (!event.key.repeat) {
+                            if (meshEdit && selected >= 0) {
+                                for (const auto& entry : meshPoints(scene.objects[selected]))
+                                    meshSelection.insert(entry.first);
+                                redraw = true;
+                            } else if (!shortcutMods && overlayFonts.hasFont()) {
+                                std::vector<bitgui::NumericHudMenu::Row> rows{{"Mesh", 1, false}};
+                                for (auto kind : primitiveNames) rows.emplace_back(kind, 2, true);
+                                rows.insert(rows.end(), {{"Import FBX...", 2, true}, {"Camera", 1, true},
+                                    {"Light", 1, false}, {"Point", 2, true}, {"Directional", 2, true},
+                                    {"Spot", 2, true}, {"Area", 2, true}, {"Empty", 1, true}, {"Material", 1, true}});
+                                placingClip=false;
+                                choiceMenu = ChoiceMenu::add;
+                                transformMenu.emplace("Add", std::move(rows));
+                                playing = scrubbing = panning = orbiting = false;
+                                redraw = true;
+                            }
+                        }
+                        break;
+                    case SDLK_S:
+                        if (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
+                            const bool ctrl = (shortcutMods & SDL_KMOD_CTRL) != 0;
+                            const bool gui = (shortcutMods & SDL_KMOD_GUI) != 0;
+                            if (event.key.repeat || ctrl == gui || (shortcutMods & SDL_KMOD_ALT)) break;
+                            if (untitled || (shortcutMods & SDL_KMOD_SHIFT)) {
+                                chooseSceneDestination();
+                            } else {
+                                try { save(); }
+                                catch (const std::exception& error) {
+                                    status = error.what();
+                                    redraw = true;
+                                }
+                            }
+                            break;
+                        }
+                        [[fallthrough]];
+                    case SDLK_M:
+                    case SDLK_R:
+                        if (event.key.repeat || shortcutMods) break;
+                        if (meshEdit && (meshSelection.empty() || key == SDLK_R)) {
+                            status = key == SDLK_R ? "Vertex edit supports move and scale" : "Select vertices first";
+                        } else if (selected >= 0) {
+                            if (poseMode && !meshEdit) seek(frame);
+                            transformMode = static_cast<char>(key);
+                            rotationNode = scene.objects[selected].name;
+                            rotationAngle.clear();
+                            transformPrompt();
+                        } else {
+                            status = "Select a node first";
+                        }
+                        redraw = true;
+                        break;
+                    case SDLK_F:
+                        if (!event.key.repeat) {
+                            status = navigate([&](Navigation& n) { return frameSelection(n, true); })
+                                ? "" : "No geometry to frame";
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    break;
+                }
+                case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+                    if (files && navigator) {
+                        const int x = pixelX(event.button.x), y = pixelY(event.button.y);
+                        if (event.button.button == SDL_BUTTON_LEFT && navigator->overPrompt(x, y)) {
+                            fileSearch = SDL_StartTextInput(window);
+                            redraw = true;
+                        } else if (navigator->pick(x, y)) {
+                            if (event.button.button == SDL_BUTTON_RIGHT) chooseWorkspaceItem(true);
+                            else if (event.button.button == SDL_BUTTON_LEFT && event.button.clicks >= 2)
+                                chooseWorkspaceItem(false);
+                            redraw = true;
+                        }
+                        break;
+                    }
+                    if (inlineEdit && inlineEdit->target==EditTarget::uv) {
+                        auto tile=uvTile(width,height);
+                        const int x=pixelX(event.button.x)-tile.x, y=pixelY(event.button.y)-tile.y;
+                        if (event.button.button==SDL_BUTTON_LEFT && x>=0 && y>=0 && x<tile.width && y<tile.height) {
+                            setUv(selected,uvCorner,(float(x)/tile.width-.05f)/.9f,(float(y)/tile.height-.05f)/.9f);
+                            stopInlineEdit();
+                        }
+                        break;
+                    }
+                    if (inlineEdit && inlineEdit->components >= 3 && event.button.button == SDL_BUTTON_LEFT) {
+                        const int x=pixelX(event.button.x), y=pixelY(event.button.y);
+                        if (inlineEdit->picker) {
+                            pickerAction(inlineEdit->picker->press(x,y,overlayFonts.active->font(),width,height));
+                        } else if (inlineEdit->pickerRow.contains(x,y)) openColorPicker();
+                        redraw=true; break;
+                    }
+                    if (recordHud && transformMenu && overlayFonts.hasFont() && event.button.button==SDL_BUTTON_LEFT) {
+                        if (transformMenu->pick(pixelX(event.button.x),pixelY(event.button.y),overlayFonts.active->font(),width,height))
+                            try { toggleRecordRow(); } catch(const std::exception& error) { status=error.what(); }
+                        redraw=true; break;
+                    }
+                    if (transformMenu && transformMenu->choosing() && !placingClip && !recordHud &&
+                        overlayFonts.hasFont() && event.button.button == SDL_BUTTON_LEFT) {
+                        if (transformMenu->pick(pixelX(event.button.x), pixelY(event.button.y), overlayFonts.active->font(), width, height))
+                            confirmObjectChoice();
+                        redraw = true;
+                        break;
+                    }
+                    if (transformMenu && placingClip && overlayFonts.hasFont() &&
+                        event.button.button==SDL_BUTTON_LEFT) {
+                        int x=pixelX(event.button.x), y=pixelY(event.button.y);
+                        if (transformMenu->pick(x,y,overlayFonts.active->font(),width,height)) {
+                            if (event.button.clicks>=2) chooseClip(false,frame);
+                            else { clipPress=std::make_pair(x,y); pressedClipRow=transformMenu->choiceIndex(); }
+                        }
+                        redraw=true; break;
+                    }
+                    if (navigator || transformMenu || inlineEdit || keyDrag || rangeDrag || timelinePanX) break;
+                    clearKeyEditTarget();
+                    if (width < 1 || height < 1) break;
+                    if (interactive && !(interactivePause && transformMode)) {
+                        if (mouseCamera && beginViewportDrag(event.button.button)) break;
+                        if (run && (event.button.button == SDL_BUTTON_LEFT ||
+                                    (event.button.button == SDL_BUTTON_RIGHT && run->physicsEngine()))) {
+                            const auto& targetView = view;
+                            const int x = pixelX(event.button.x), y = pixelY(event.button.y);
+                            if (x >= targetView.x && x < targetView.x + targetView.width &&
+                                y >= targetView.y && y < targetView.y + targetView.height) {
+                                if (event.button.button == SDL_BUTTON_RIGHT) {
+                                    const float ndcX = 2 * (x - targetView.x + .5f) / targetView.width - 1;
+                                    const float ndcY = 2 * (y - targetView.y + .5f) / targetView.height - 1;
+                                    const float aspect = static_cast<float>(targetView.width) / targetView.height;
+                                    const auto ray = previewRay(previewCamera(scene, frame, nav, aspect), ndcX, ndcY);
+                                    const auto hit = ray ? run->raycast(ray->first, ray->second) : std::nullopt;
+                                    physicsProbe = hit ? "Ray: " + scene.objects[*hit].name : "Ray: miss";
+                                } else {
+                                    renderer.draw(frame, targetView, RenderPass::objectIds, nav, -1, 0, false, nullptr, 0,
+                                                  &run->localOffsets, {}, nullptr, nullptr, false, run->skinOverride());
+                                    unsigned char rgb[4]{};
+                                    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgb);
+                                    const int picked = (rgb[0] | rgb[1] << 8 | rgb[2] << 16) - 1;
+                                    if (interactivePause) {
+                                        if (picked >= 0 && run->canRepose(static_cast<size_t>(picked)))
+                                            selectNode(picked, false, false);
+                                        else selectNode(-1, false, false);
+                                    } else if (picked >= 0) {
+                                        try {
+                                            if (run->press(static_cast<size_t>(picked), frame, playing)) playing = false;
+                                        } catch (const std::exception& error) {
+                                            status = error.what();
+                                        }
+                                    }
+                                }
+                                redraw = true;
+                            }
+                        }
+                        break;
+                    }
+                    if (renderView && pixelY(event.button.y) >= bar) break;
+                    finishViewGesture();
+                    if (transformMode) {
+                        if (event.button.button == SDL_BUTTON_LEFT &&
+                            pixelY(event.button.y) >= bar) {
+                            transformButton = true;
+                            dragX = dragY = 0;
+                            dragStartX = pixelX(event.button.x) + .5f;
+                            dragStartY = pixelY(event.button.y) + .5f;
+                        }
+                        break;
+                    }
+                    if (event.button.button == SDL_BUTTON_MIDDLE) {
+                        if (pixelY(event.button.y) < bar) {
+                            scrubbing = false;
+                            timelinePanX = pixelX(event.button.x);
+                        } else beginViewportDrag(event.button.button);
+                        break;
+                    }
+                    if (event.button.button != SDL_BUTTON_LEFT) break;
+                    const int x = pixelX(event.button.x), y = pixelY(event.button.y);
+                    const bool extend = (heldModifiers & SDL_KMOD_SHIFT) != 0;
+                    if (overMovableRow(y)) {
+                        if (overTimelinePlayhead(x, y)) {
+                            scrubbing = true;
+                            scrub(x);
+                            break;
+                        }
+                        const int row=trackScroll+keyTrackRowAt(bar,y);
+                        stripSelection=row;
+                        if(event.button.clicks>=2) openStrip(row);
+                        else stripMouseFrame=TimelineScale(width,last,timelineView).frameAt(x);
+                        status=strips[row].name+" | drag to move, Enter to open";
+                        redraw=true; break;
+                    }
+                    if (y>=timelineHeight && y<bar && editStrip>=0 && strips[editStrip].source==StripSource::placed) {
+                        const auto& p=stripPlacement(strips[editStrip]);
+                        const TimelineScale scale(width,last,timelineView);
+                        if (auto clip = activeMaterialClip()) {
+                            propertyRow=trackScroll+keyTrackRowAt(bar,y);
+                            if (event.button.clicks < 2 && !extend && overTimelinePlayhead(x,y)) {
+                                scrubbing=true; scrub(x); break;
+                            }
+                            const auto property=activeProperty();
+                            const bool keyLane = std::abs(y-keyTrackCenter(bar,propertyRow-trackScroll))<=7;
+                            int at=scale.frameAt(x), distance=8;
+                            for (const auto& [key,values]:clip->keys) {
+                                const int pixels=std::abs(x-scale.x(key));
+                                if (keyLane && scale.visible(key) && values.count(property) && pixels<distance) { distance=pixels; at=key; }
+                            }
+                            seek(at);
+                            try {
+                                if (event.button.clicks>=2) editClipProperty(true);
+                                else if (distance<8) { clipKeyDrag=at; materialDragX=x; }
+                                else { scrubbing=true; scrubOffset=0; }
+                            } catch (const std::exception& error) { status=error.what(); }
+                            redraw=true; break;
+                        }
+                        if(!p.node.empty()) {
+                            const auto& keys=scene.clips.at(p.clip).keys;
+                            for(size_t k=1;k<keys.size();++k) {
+                                int at=p.start+static_cast<int>(std::lround(keys[k].frame*scene.fps/1000));
+                                if(std::abs(x-scale.x(at))<=6) {clipKeyDrag=static_cast<int>(k);break;}
+                            }
+                        }
+                        seek(scale.frameAt(x)); scrubOffset=0; scrubbing=!clipKeyDrag; break;
+                    }
+                    if (previewSkin && y >= timelineHeight && y < bar) { scrub(x); scrubbing=true; break; }
+                    if (y >= timelineHeight && y < bar) {
+                        const int row = keyTrackRowAt(bar, y);
+                        const auto index = static_cast<size_t>(trackScroll + row);
+                        const TimelineScale scale(width, last, timelineView);
+                        const int center = keyTrackCenter(bar, row);
+                        const bool onKeyLane = std::abs(y - center) <= 7;
+                        const bool onPlayhead = hitsPlayhead(scale, x);
+                        if (onPlayhead && !onKeyLane) {
+                            scrubbing = true;
+                            scrub(x);
+                            break;
+                        }
+                        if (index >= tracks.size()) {
+                            const auto& name = materialRows[index - tracks.size()];
+                            int pickedFrame = -1, distance = 8;
+                            if (onKeyLane && x >= scale.left - 5) {
+                                for (const auto& entry : scene.materials.at(name).keys) {
+                                    if (!scale.visible(entry.first)) continue;
+                                    const int pixels = std::abs(scale.x(entry.first) - x);
+                                    if (pixels < distance) {
+                                        pickedFrame = entry.first;
+                                        distance = pixels;
+                                    }
+                                }
+                                if (!onPlayhead || pickedFrame >= 0)
+                                    seek(pickedFrame >= 0 ? pickedFrame : scale.frameAt(x));
+                            }
+                            if (onPlayhead && pickedFrame < 0) {
+                                scrubbing = true;
+                                scrub(x);
+                                break;
+                            }
+                            status = "Material: " + name;
+                            if (pickedFrame >= 0) {
+                                if (event.button.clicks >= 2) {
+                                    editFrameNumber(EditTarget::materialKey, pickedFrame, row, name);
+                                } else {
+                                    selectMaterialKey(name, pickedFrame, row);
+                                    keyDrag = KeyDrag{-1, pickedFrame, x, TimelineKeyKind::material, name};
+                                    status += " | E edit value, Enter retime";
+                                }
+                            }
+                            redraw = true;
+                            break;
+                        }
+                        const int node = tracks[index];
+                        int pickedFrame = -1, distance = 8;
+                        if (onKeyLane) {
+                            for (const auto& key : scene.objects[node].animation) {
+                                if (!scale.visible(key.frame)) continue;
+                                const int pixels = std::abs(x - scale.x(key.frame));
+                                if (pixels >= distance) continue;
+                                pickedFrame = key.frame;
+                                distance = pixels;
+                            }
+                        }
+                        if (onPlayhead && pickedFrame < 0) {
+                            scrubbing = true;
+                            scrub(x);
+                            break;
+                        }
+                        activateTrack(node);
+                        leaveMeshEdit();
+                        poseMode = true;
+                        seek(frame);
+                        if (pickedFrame >= 0) {
+                            const auto picked = std::make_pair(node, pickedFrame);
+                            if (extend && selectedKeys.erase(picked)) break;
+                            if (!extend && !selectedKeys.count(picked)) selectedKeys.clear();
+                            selectedKeys.insert(picked);
+                            seek(pickedFrame);
+                            if (event.button.clicks >= 2 && !extend) {
+                                editFrameNumber(EditTarget::poseKey, pickedFrame, row);
+                                break;
+                            }
+                            editSelectedKey = [&, pickedFrame, row] {
+                                editFrameNumber(EditTarget::poseKey, pickedFrame, row);
+                            };
+                            keyDrag = KeyDrag{node, pickedFrame, x};
+                        } else {
+                            if (!extend) selectedKeys.clear();
+                            if (onKeyLane && x >= scale.left) {
+                                scrubbing = true;
+                                scrub(x);
+                            }
+                        }
+                        status = "Pose track | Drag keys to retime, E interpolation";
+                    } else if (y < bar) {
+                        const TimelineScale scale(width, last, timelineView);
+                        const int ruler = std::min(bar, timelineHeight);
+                        const int controlBase = frameRulerOffset(ruler);
+                        if (!scene.previewClip && !previewSkin && ruler >= 28 && y >= controlBase + 4 && y <= controlBase + 14) {
+                            const auto& range = scene.renderRange;
+                            const int startDistance = scale.visible(range.first) ?
+                                std::abs(x - renderMarkerX(scale, range, false)) : 100;
+                            const int endDistance = scale.visible(range.last) ?
+                                std::abs(x - renderMarkerX(scale, range, true)) : 100;
+                            if (std::min(startDistance, endDistance) <= 6) {
+                                playing = false;
+                                scrubbing = false;
+                                rangeDrag = RangeDrag{endDistance < startDistance, x, range};
+                                redraw = true;
+                                break;
+                            }
+                        }
+                        if (!scene.previewClip && !previewSkin && ruler >= 28 && y >= ruler - 13) {
+                            const auto cut = std::find_if(scene.cameraCuts.begin(), scene.cameraCuts.end(),
+                                [&](const auto& entry) {
+                                    return scale.visible(entry.first) && std::abs(scale.x(entry.first) - x) <= 5;
+                                });
+                            if (cut != scene.cameraCuts.end()) {
+                                seek(cut->first);
+                                if (event.button.clicks >= 2) editFrameNumber(EditTarget::cameraCut, cut->first);
+                                else {
+                                    selectCameraCut(cut->first);
+                                    keyDrag = KeyDrag{-1, cut->first, x, TimelineKeyKind::cameraCut};
+                                }
+                                break;
+                            }
+                        }
+                        if (x < scale.left && !hitsPlayhead(scale, x)) {
+                            if (y >= controlBase) togglePlayback();
+                        }
+                        else { scrubbing = true; scrub(x); }
+                    } else if (x >= view.x && x < view.x + view.width &&
+                               y >= view.y && y < view.y + view.height) {
+                        if (beginViewportDrag(event.button.button)) break;
+                        renderer.draw(frame, view, meshEdit && selected >= 0 ? RenderPass::vertexDepth : RenderPass::objectIds, nav);
+                        if (meshEdit && selected >= 0) {
+                            const auto world = scene.worldPoses(frame);
+                            const auto camera = previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height);
+                            const auto clip = compose(camera.projection, compose(camera.view, world[selected]));
+                            const auto point = pickMeshPoint(scene.objects[selected], clip, view, x, y,
+                                static_cast<float>(width) / std::max(1, logicalWidth),
+                                static_cast<float>(height) / std::max(1, logicalHeight));
+                            if (!extend) meshSelection.clear();
+                            if (point && !meshSelection.insert(*point).second) meshSelection.erase(*point);
+                            redraw = true;
+                            break;
+                        }
+                        unsigned char rgb[4]{};
+                        glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgb);
+                        const int picked = (rgb[0] | rgb[1] << 8 | rgb[2] << 16) - 1;
+                        if (picked < 0 || picked >= static_cast<int>(scene.objects.size())) {
+                            selectNode(-1, false, extend);
+                        } else {
+                            int next = picked;
+                            if (extend || picked != selected || groupSelected) {
+                                for (int parent = scene.objects[next].parent; parent >= 0;
+                                     parent = scene.objects[next].parent) {
+                                    if (extend && (next == selected || secondaryNode(next) != secondarySelection.end()))
+                                        break;
+                                    if (!extend && groupSelected && parent == selected) break;
+                                    next = parent;
+                                }
+                            }
+                            selectNode(next, next != picked, extend);
+                        }
+                        status.clear();
+                        redraw = true;
+                    }
+                    break;
+                }
+                case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                    heldModifiers = SDL_GetModState();
+                    break;
+                case SDL_EVENT_WINDOW_FOCUS_LOST:
+                    if (inlineEdit && inlineEdit->picker) inlineEdit->picker->release();
+                    pressedClipRow.reset(); clipPress.reset(); clipDrop.reset(); stripMouseFrame.reset(); clipKeyDrag.reset(); stripPreviewDelta=0;
+                    heldModifiers = SDL_KMOD_NONE;
+                    clearKeyEditTarget();
+                    timelinePanX.reset();
+                    if (rangeDrag) { rangeDrag.reset(); status.clear(); redraw = true; }
+                    if (keyDrag) { keyDrag.reset(); redraw = true; }
+                    if (run) {
+                        run->release(frame);
+                        run->clearRuleInput(frame);
+                    }
+                    finishViewGesture();
+                    if (transformMode) endTransform(false);
+                    viewKeys.clear();
+                    if (visualKeys || objectKeys) { status.clear(); redraw = true; }
+                    visualKeys = objectKeys = false;
+                    scrubbing = panning = orbiting = false;
+                    break;
+                case SDL_EVENT_MOUSE_BUTTON_UP:
+                    if (inlineEdit && inlineEdit->picker && event.button.button==SDL_BUTTON_LEFT) {
+                        inlineEdit->picker->drag(pixelX(event.button.x),width);
+                        inlineEdit->picker->release(); redraw=true; break;
+                    }
+                    if (event.button.button==SDL_BUTTON_LEFT && clipPress) {
+                        if (clipDrop && pixelY(event.button.y)>=0 && pixelY(event.button.y)<bar &&
+                            pixelX(event.button.x)>=0 && pixelX(event.button.x)<width && transformMenu)
+                            chooseClip(true,TimelineScale(width,last,timelineView).frameAt(pixelX(event.button.x)));
+                        pressedClipRow.reset(); clipDrop.reset(); clipPress.reset(); redraw=true; break;
+                    }
+                    if(event.button.button==SDL_BUTTON_LEFT && stripMouseFrame) {
+                        moveStrip(stripSelection, TimelineScale(width,last,timelineView).frameAt(pixelX(event.button.x))-*stripMouseFrame);
+                        stripMouseFrame.reset(); stripPreviewDelta=0; redraw=true; break;
+                    }
+                    if(event.button.button==SDL_BUTTON_LEFT && clipKeyDrag) {
+                        const auto i=*clipKeyDrag; clipKeyDrag.reset();
+                        const int at = TimelineScale(width,last,timelineView).frameAt(pixelX(event.button.x));
+                        if (activeMaterialClip()) {
+                            try { if (std::abs(materialDragX-pixelX(event.button.x))>2) retimeProperty(i,at); }
+                            catch (const std::exception& error) { status=error.what(); }
+                        } else retimeClipKey(i,at);
+                        redraw=true;break;
+                    }
+                    if (timelinePanX && event.button.button == SDL_BUTTON_MIDDLE) {
+                        timelinePanX.reset();
+                        break;
+                    }
+                    if (rangeDrag && event.button.button == SDL_BUTTON_LEFT) {
+                        if (!rangeDrag->moved) updateRangeDrag(pixelX(event.button.x));
+                        const auto drag = *rangeDrag;
+                        rangeDrag.reset();
+                        if (drag.moved) setRenderRange(drag.preview);
+                        else editFrameNumber(drag.end ? EditTarget::rangeEnd : EditTarget::rangeStart,
+                                             drag.end ? drag.preview.last : drag.preview.first);
+                        break;
+                    }
+                    if (keyDrag && event.button.button == SDL_BUTTON_LEFT) {
+                        finishKeyDrag();
+                        break;
+                    }
+                    if (interactive && !(interactivePause && transformButton)) {
+                        if (event.button.button == SDL_BUTTON_MIDDLE) panning = orbiting = false;
+                        if (event.button.button == SDL_BUTTON_LEFT) {
+                            if (run) {
+                                run->release(frame);
+                                redraw = true;
+                            }
+                            orbiting = false;
+                        }
+                        break;
+                    }
+                    if ((panning || orbiting) && (event.button.button == SDL_BUTTON_LEFT ||
+                                                  event.button.button == SDL_BUTTON_MIDDLE))
+                        finishViewGesture();
+                    if (event.button.button == SDL_BUTTON_LEFT && transformButton) {
+                        transformButton = false;
+                        if (transformDragging) endTransform(true);
+                        break;
+                    }
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        if (scrubbing) seek(TimelineScale(width,last,timelineView).frameAt(pixelX(event.button.x)+scrubOffset));
+                        scrubbing = orbiting = false;
+                    }
+                    if (event.button.button == SDL_BUTTON_MIDDLE) panning = orbiting = false;
+                    break;
+                case SDL_EVENT_MOUSE_MOTION:
+                    if (inlineEdit && inlineEdit->picker) {
+                        if (event.motion.state & SDL_BUTTON_LMASK) {
+                            inlineEdit->picker->drag(pixelX(event.motion.x),width);
+                            redraw=true;
+                        }
+                        break;
+                    }
+                    if (clipPress && transformMenu && placingClip) {
+                        const int x=pixelX(event.motion.x), y=pixelY(event.motion.y);
+                        if (currentClipChoice().kind!=ClipKind::create && currentClipChoice().kind!=ClipKind::createMaterial && (clipDrop || std::abs(x-clipPress->first)+std::abs(y-clipPress->second)>5))
+                            clipDrop=TimelineScale(width,last,timelineView).frameAt(x);
+                        redraw=true; break;
+                    }
+                    if(stripMouseFrame) {
+                        stripPreviewDelta=TimelineScale(width,last,timelineView).frameAt(pixelX(event.motion.x))-*stripMouseFrame;
+                        redraw=true; break;
+                    }
+                    if (width < 1 || height < 1) break;
+                    if (navigator || transformMenu) break;
+                    if (timelinePanX) {
+                        const int x = pixelX(event.motion.x);
+                        const int delta = x - std::exchange(*timelinePanX, x);
+                        const TimelineScale scale(width, last, timelineView);
+                        timelineView.pan(-static_cast<double>(delta) / std::max(1, scale.right - scale.left), last);
+                        redraw = true;
+                        break;
+                    }
+                    if (rangeDrag) { updateRangeDrag(pixelX(event.motion.x)); break; }
+                    if (keyDrag) { updateKeyDrag(pixelX(event.motion.x)); break; }
+                    if (transformButton) {
+                        dragX += event.motion.xrel;
+                        dragY -= event.motion.yrel;
+                        if (!transformDragging && std::hypot(dragX, dragY) < 3) break;
+                        const auto node = transformTarget();
+                        if (node == scene.objects.end()) { endTransform(false); break; }
+                        if (!transformDragging) {
+                            if (poseMode && !meshEdit) {
+                                poseBeforeDrag = scene.previewKey;
+                                dragOriginalKey = poseAtPlayhead();
+                            }
+                            dragOriginal = node->poses;
+                            if (meshEdit) dragOriginalMesh = *node;
+                            if (transformMode == 'm' || (transformMode == 'r' && !rotationAxis)) {
+                                const auto world = scene.worldPoses(frame, interactivePause ? &run->localOffsets : nullptr);
+                                const auto camera = previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height);
+                                dragParentView = node->parent < 0 ? camera.view :
+                                    compose(camera.view, world[node->parent]);
+                                if (transformMode == 'm') {
+                                    dragProjection = camera.projection;
+                                    auto eye = compose(camera.view, world[node - scene.objects.begin()]);
+                                    if (vertexSnap && !dragOriginalKey)
+                                        snapDrag.begin(scene, static_cast<size_t>(node - scene.objects.begin()),
+                                                       world, meshEdit ? &meshSelection : nullptr,
+                                                       compose(dragProjection, camera.view),
+                                                       view, dragStartX, dragStartY, rotationAxis, frame);
+                                    if (meshEdit) {
+                                        dragParentView = eye;
+                                        const auto center = meshSelectionCenter(*node, meshSelection);
+                                        for (int row = 0; row < 3; ++row)
+                                            for (int col = 0; col < 3; ++col)
+                                                eye[12 + row] += eye[col * 4 + row] * center[col];
+                                    }
+                                    const auto clip = compose(dragProjection, eye);
+                                    dragClipW = clip[15];
+                                    dragNdcX = 2.0f * width / (std::max(1, logicalWidth) * view.width);
+                                    dragNdcY = 2.0f * height / (std::max(1, logicalHeight) * view.height);
+                                    const auto& base = node->poses.empty() ? identityMatrix :
+                                        node->poses[node->poses.size() == 1 ? 0 : frame];
+                                    if (dragOriginalKey) dragParentView = compose(dragParentView, base);
+                                    if (rotationAxis) {
+                                        dragMoveAxis = projectMoveAxis(dragParentView, dragProjection,
+                                                                       meshEdit || dragOriginalKey ? identityMatrix : base, clip,
+                                                                       rotationAxis, dragNdcX, dragNdcY);
+                                    }
+                                }
+                            }
+                            transformDragging = true;
+                        }
+                        if (dragOriginalMesh) node->batches = dragOriginalMesh->batches;
+                        else node->poses = dragOriginal;
+                        try {
+                            const float delta = rotationAxis == 'y' ? dragY : dragX;
+                            const float amount = transformMode == 'r' ? delta * .5f :
+                                transformMode == 's' ? std::exp(std::clamp(delta * .01f, -8.0f, 8.0f))
+                                                     : rotationAxis ? dragMoveAxis.amount(dragX, dragY) : 0;
+                            const float neutral = transformMode == 's' ? 1.0f : 0.0f;
+                            if (dragOriginalKey) {
+                                auto key = *dragOriginalKey;
+                                if (transformMode == 'm' && !rotationAxis) {
+                                    const auto offset = viewPlaneMove(dragParentView, dragProjection, dragClipW,
+                                                                     dragX * dragNdcX, dragY * dragNdcY);
+                                    for (int i = 0; i < 3; ++i) key.translate[i] += offset[i];
+                                    applyPose(key, 'm', 0, 0);
+                                } else if (transformMode == 'r' && !rotationAxis) {
+                                    key.rotate[0] -= dragY * .5f;
+                                    applyPose(key, 'r', 'y', dragX * .5f);
+                                } else {
+                                    applyPose(key, transformMode, rotationAxis, amount);
+                                }
+                            } else if (transformMode == 'm') {
+                                MeshPoint offset{};
+                                if (rotationAxis) {
+                                    const int col = 4 * (rotationAxis - 'x');
+                                    const auto& base = meshEdit || node->poses.empty() ? identityMatrix :
+                                        node->poses[node->poses.size() == 1 ? 0 : frame];
+                                    const float length = std::hypot(base[col], base[col + 1], base[col + 2]);
+                                    if (!(length > 0)) throw std::runtime_error("Local move axis has zero length");
+                                    for (int i = 0; i < 3; ++i) offset[i] = amount * base[col + i] / length;
+                                } else if (dragX != 0 || dragY != 0) {
+                                    offset = viewPlaneMove(dragParentView, dragProjection, dragClipW,
+                                                           dragX * dragNdcX, dragY * dragNdcY);
+                                }
+                                if (vertexSnap)
+                                    offset = snapDrag.snap(offset, pixelX(event.motion.x) + .5f,
+                                                          pixelY(event.motion.y) + .5f);
+                                if (meshEdit) {
+                                    meshDragChanged = applyMeshEdit(*node, offset);
+                                } else if (offset != MeshPoint{}) {
+                                    if (snapDrag.marker || !rotationAxis) {
+                                        if (node->poses.empty()) node->poses.push_back(identityMatrix);
+                                        for (auto& pose : node->poses)
+                                            for (int i = 0; i < 3; ++i) {
+                                                pose[12 + i] += offset[i];
+                                                if (!std::isfinite(pose[12 + i]))
+                                                    throw std::runtime_error("Move exceeds the scene's numeric range");
+                                            }
+                                    } else {
+                                        transformNode(scene, rotationNode, transformMode, rotationAxis, amount);
+                                    }
+                                }
+                            } else if (meshEdit) {
+                                meshDragChanged = applyMeshEdit(*node, {}, rotationAxis, amount);
+                            } else if (transformMode == 'r' && !rotationAxis) {
+                                if (dragX != 0 || dragY != 0) {
+                                    const auto offset = trackballOffset(dragParentView, dragX, dragY);
+                                    if (node->poses.empty()) node->poses.push_back(identityMatrix);
+                                    for (auto& pose : node->poses) rotateAroundPivot(pose, offset);
+                                }
+                            } else if (amount != neutral) {
+                                transformNode(scene, rotationNode, transformMode, rotationAxis, amount);
+                            }
+                            status = snapDrag.marker ? "Snapped to vertex | Release to apply" :
+                                                      "Release to apply | Esc cancel";
+                        } catch (const std::exception& error) {
+                            snapDrag.marker.reset();
+                            if (dragOriginalKey) {
+                                scene.previewKey = poseBeforeDrag;
+                            } else if (dragOriginalMesh) {
+                                node->batches = dragOriginalMesh->batches;
+                                meshDragChanged = false;
+                            } else node->poses = dragOriginal;
+                            status = error.what();
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if (scrubbing) seek(TimelineScale(width,last,timelineView).frameAt(pixelX(event.motion.x)+scrubOffset));
+                    if (panning || orbiting)
+                        dragView(orbiting, event.motion.xrel, event.motion.yrel,
+                                 2 * event.motion.xrel * width / (std::max(1, logicalWidth) * view.width),
+                                 2 * event.motion.yrel * height / (std::max(1, logicalHeight) * view.height));
+                    break;
+                case SDL_EVENT_MOUSE_WHEEL: {
+                    if (files && navigator) {
+                        float delta = event.wheel.y;
+                        if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) delta = -delta;
+                        if (delta) navigator->move(delta > 0 ? -1 : 1);
+                        redraw = true;
+                        break;
+                    }
+                    if (transformMenu && transformMenu->choosing() && !clipPress && event.wheel.y) {
+                        const bool up=(event.wheel.y>0)!=(event.wheel.direction==SDL_MOUSEWHEEL_FLIPPED);
+                        transformMenu->key(up?SDLK_UP:SDLK_DOWN,SDL_KMOD_NONE);
+                        redraw=true; break;
+                    }
+                    if (projectNotes) {
+                        projectNotes->wheel(event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED
+                            ? -event.wheel.y : event.wheel.y);
+                        redraw = true;
+                        break;
+                    }
+                    if (navigator || transformMenu || inlineEdit || keyDrag || rangeDrag || timelinePanX) break;
+                    if (width < 1 || height < 1) break;
+                    const int x = pixelX(event.wheel.mouse_x), y = pixelY(event.wheel.mouse_y);
+                    const float scroll = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED
+                        ? -event.wheel.y : event.wheel.y;
+                    if (y >= 0 && y < bar && scroll != 0) {
+                        const TimelineScale scale(width, last, timelineView);
+                        if (y < timelineHeight || (heldModifiers & SDL_KMOD_CTRL))
+                            timelineView.zoom(scale.positionAt(x), std::pow(1.3, scroll), last);
+                        else {
+                            trackScroll += scroll > 0 ? -1 : 1;
+                            timelineBar(height);
+                        }
+                        redraw = true;
+                        break;
+                    }
+                    if ((interactive && !mouseCamera) || renderView || y < bar || x < view.x || x >= view.x + view.width ||
+                        y < view.y || y >= view.y + view.height) break;
+                    const float cursorX = 2.0f * (x - view.x) / view.width - 1;
+                    const float cursorY = 2.0f * (y - view.y) / view.height - 1;
+                    if (!wheelDeadline && (viewBeforeGesture || cameraGestureRecorded)) finishViewGesture();
+                    navigate([&](Navigation& viewNav) {
+                        viewNav = zoomedPreview(viewNav, scroll, cursorX, cursorY);
+                        return true;
+                    }, true);
+                    wheelDeadline = Clock::now() + std::chrono::milliseconds(250);
+                    break;
+                }
+                }
+                if (running) updateInputGeometry();
+            } while (running && SDL_PollEvent(&event));
+        }
+        resizeWatch.rethrowError();
+        if (!running) break;
+#ifdef TOYFIX_WITH_SCHEME
+        scheme.advance();
+        if (auto text = scheme.status(); text != schemeStatus) {
+            schemeStatus = std::move(text);
+            redraw = true;
+        }
+#endif
+        if (auto exportStatus = videoExport.poll()) {
+            status = std::move(*exportStatus);
+            redraw = true;
+        }
+        expireWheelGesture();
+        const int runFrame = advancePreview();
+        updateCursor();
+        if (!redraw) continue;
+        present(runFrame);
+        if (interactive) {
+            std::string title = interactivePause ? "ToyFix | INTERACTIVE PAUSED (P to resume)" :
+                                                     "ToyFix | INTERACTIVE (ESC to cancel)";
+            if (interactivePause && selected >= 0) title += " | " + scene.objects[selected].name;
+            if (run && run->recordingCount) title += " | Recording "+std::to_string(run->recordingCount)+(run->recordingCount==1?" node":" nodes")+" | Enter keep, Esc discard";
+            if (run && run->physicsEngine())
+                title += std::string(" | ") + physicsEngineName(*run->physicsEngine()) +
+                    " | Sensor hits: " + std::to_string(run->sensorHits());
+            if (run && run->hasRagdoll()) {
+                title += run->skinOverride() ? (run->ragdollActive() ? " | Ragdoll falling" : " | Ragdoll settled")
+                                              : " | Space play, click " + run->ragdollNodeName();
+                if (run->detachedParts()) title += " | Detached parts: " + std::to_string(run->detachedParts());
+
+            }
+            if (run) {
+                const auto text = run->ruleHud(interactivePause.has_value());
+                if (!text.empty()) title += " | " + text;
+            }
+            if (!physicsProbe.empty()) title += " | " + physicsProbe;
+#ifdef TOYFIX_WITH_SCHEME
+            if (!schemeStatus.empty()) title += " | " + schemeStatus;
+#endif
+            if (!status.empty()) title += " | " + status;
+            SDL_SetWindowTitle(window, title.c_str());
+        } else {
+            std::string title = scene.previewClip || previewSkin
+                ? "ToyFix | CLIP "+strips.at(editStrip).name+" | Local frame "+std::to_string(frame)
+                : "ToyFix | Frame "+std::to_string(scene.start+frame)+" / "+std::to_string(scene.end);
+            if (untitled) title += " | Untitled";
+            title += std::string(playing ? " | Playing" : " | Paused") +
+                " | Camera: " + scene.inspectionCameraLabel();
+            if (selected >= 0) {
+                const auto& object = scene.objects[selected];
+                title += " | " + object.name + " [" +
+                    (object.isCamera() ? "Camera" : object.light ? "Light" : groupSelected ? "Group" :
+                     !object.material.empty() ? object.material :
+                     object.shader ? object.shaderPath.filename().u8string() : "Phong") + "]";
+            }
+            if (nav.focus && nav.focus->framed)
+                title += nav.focus->node.empty() ? " | Focus: scene" : " | Focus: " + nav.focus->node;
+            if (!status.empty()) title += " | " + status;
+            else title += " | Ctrl+O Open, F Focus, V R E Reset View";
+#ifdef TOYFIX_WITH_SCHEME
+            if (!schemeStatus.empty()) title += " | " + schemeStatus;
+#endif
+            SDL_SetWindowTitle(window, title.c_str());
+        }
+        redraw = false;
+    }
+    if (interactivePause) restorePausedPoses(false);
+    return nextScene;
+}
+
+DocumentRequest waitForScene(SDL_Window* window) {
+    SDL_SetWindowTitle(window, "ToyFix | Ctrl+N New, Ctrl+O Open, or drop a .toyfix file");
+    glClearColor(0.075f, 0.082f, 0.098f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    must(SDL_GL_SwapWindow(window));
+    chooseFile(window, false, false);
+#if defined(__linux__) && !defined(__ANDROID__)
+    std::optional<LinuxScenePicker> picker;
+    OverlayFonts fonts;
+#endif
+    SDL_Event event;
+    while (SDL_WaitEvent(&event)) {
+        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+            return {};
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (picker) {
+            if (LinuxScenePicker::handles(event)) {
+                if (auto result = picker->input(event)) {
+                    picker.reset();
+                    if (!result->empty()) return {*result};
+                }
+            }
+        } else
+#endif
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+            if (newSceneShortcut(event.key)) return newDocument();
+            if (event.key.key == SDLK_O && !event.key.repeat &&
+                (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) chooseFile(window, false, false);
+            if (event.key.key == SDLK_F1 && !event.key.repeat) openHelp();
+        }
+        if (event.type == SDL_EVENT_DROP_FILE && event.drop.data)
+            return {fs::u8path(event.drop.data)};
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (event.type == SDL_EVENT_USER && event.user.code == scenePickerFallback) {
+            try {
+                picker.emplace(window, fs::current_path(), false);
+            } catch (const std::exception& error) { showErrorBox(window, "Open scene", error.what()); }
+        }
+        int width, height;
+        SDL_GetWindowSizeInPixels(window, &width, &height);
+        glViewport(0, 0, width, height);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (picker) {
+            picker->draw(*fonts.active, width, height);
+            fonts.active->flush(width, height);
+        }
+        SDL_GL_SwapWindow(window);
+#endif
+        if (event.type == SDL_EVENT_USER && event.user.code == sceneDialog) {
+            auto path = fs::u8path(static_cast<char*>(event.user.data1));
+            SDL_free(event.user.data1);
+            return {path};
+        }
+    }
+    return {};
+}
+
+void renderFrames(SDL_Window* window, const Renderer& renderer) {
+    const auto& scene = renderer.scene;
+    int width, height;
+    must(SDL_GetWindowSizeInPixels(window, &width, &height));
+    if (width != scene.width || height != scene.height)
+        throw std::runtime_error("OpenGL drawable did not match the requested render size");
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        throw std::runtime_error("Cannot set binary output mode");
+#endif
+    std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
+    for (int frame = scene.renderRange.first; frame <= scene.renderRange.last; ++frame) {
+        renderer.draw(frame, {0, 0, width, height}, RenderPass::scene, {}, -1, 0, false,
+                      nullptr, 0, nullptr, {}, nullptr, nullptr, true, nullptr, nullptr, true);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        if (glGetError() != GL_NO_ERROR) throw std::runtime_error("OpenGL frame capture failed");
+        const size_t count = pixels.size() / 4;
+        for (size_t i = 0; i < count; ++i) {
+            const std::array<unsigned char, 3> rgb{pixels[4*i], pixels[4*i+1], pixels[4*i+2]};
+            std::copy(rgb.begin(), rgb.end(), pixels.begin() + 3*i);
+        }
+        if (std::fwrite(pixels.data(), 3, count, stdout) != count)
+            throw std::runtime_error("Cannot write frame stream");
+    }
+    if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot flush frame stream");
+}
+}
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    installWindowsCrashReporter();
+#endif
+    CommandLine cmd;
+    try { cmd = parseCommandLine(argc, argv); }
+    catch (const std::exception& error) {
+        std::cerr << "ToyFix: " << error.what() << " (use --help for usage)\n";
+        return 2;
+    }
+    if (cmd.help) return 0;
+    const bool controlled = cmd.liveId.has_value();
+    try {
+        auto path = cmd.scene;
+        if (cmd.info) {
+            const auto scene = Scene::load(path);
+            std::cout << scene.width << ' ' << scene.height << ' ' << std::setprecision(12)
+                      << scene.fps << ' ' << scene.renderRange.last - scene.renderRange.first + 1 << '\n';
+            return 0;
+        }
+        Window window;
+        if (cmd.raw) {
+            auto scene = Scene::load(path);
+            window.open(scene.width, scene.height, true);
+            Renderer renderer(std::move(scene));
+            loadAssignments(renderer, assignmentsPath(path,renderer.scene.language), true);
+            const auto& app = renderer.scene.settings;
+            renderer.msaa.select(app.msaaSamples);
+            if (!app.postprocessShader.empty())
+                renderer.setPostprocess(app.postprocessShader);
+            renderFrames(window.handle, renderer);
+            return 0;
+        }
+        window.open(960, 600, false, true);
+#ifdef __ANDROID__
+        // SDL reports "./" as the Android base path. Use the private directory
+        // containing the unpacked templates, fonts and other filesystem assets.
+        const char* storage = SDL_GetAndroidInternalStoragePath();
+        if (!storage) throw std::runtime_error(SDL_GetError());
+        fs::current_path(fs::u8path(storage) / "toyfix");
+#endif
+        OverlayFonts overlayFonts;
+        AppControl control;
+        ToyFixConfig config;
+        if (const char* base = SDL_GetBasePath()) {
+            const auto folder = fs::u8path(base);
+            try {
+                control.start(folder / "live", controlled ? *cmd.liveId : newWindowId());
+            } catch (const std::exception& error) {
+                if (controlled) throw;
+                SDL_Log("ToyFix live control unavailable: %s", error.what());
+            }
+            config = ToyFixConfig::load(folder);
+
+        }
+        DocumentRequest document = path.empty() ? newDocument() : DocumentRequest{path};
+        std::unique_ptr<Renderer> replacement;
+        VideoExport videoExport;
+        fs::path workspaceRoot = fs::u8path(SDL_GetBasePath()).lexically_normal();
+        if (!workspaceRoot.has_filename()) workspaceRoot = workspaceRoot.parent_path();
+        while (!document.path.empty()) {
+            const bool startInteractive = std::exchange(cmd.interactive, false);
+            try {
+                path = fs::absolute(document.path);
+                auto renderer = std::move(replacement);
+                if (!renderer) {
+                    renderer = std::make_unique<Renderer>(Scene::load(path));
+                    if (!document.untitled) loadAssignments(*renderer, assignmentsPath(path,renderer->scene.language), controlled);
+                }
+                renderer->scene.settings.restoreWindow(window.handle);
+                must(SDL_ShowWindow(window.handle));
+                renderer->scene.settings.captureWindow(window.handle);
+                if (!document.untitled) workspaceRoot = path.parent_path();
+                document = preview(window.handle, *renderer, path, document.untitled, control, replacement, config.physicsEngine, videoExport, startInteractive, cmd.mouseCamera, overlayFonts, workspaceRoot);
+            } catch (const std::exception& error) {
+                if (controlled || startInteractive) throw;
+                must(SDL_ShowWindow(window.handle));
+                showErrorBox(window.handle, "ToyFix", error.what());
+                document = waitForScene(window.handle);
+            }
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "ToyFix: " << error.what() << '\n';
+        return 1;
+    }
+    return 0;
+}

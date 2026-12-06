@@ -1,0 +1,11 @@
+version: 1
+nodes:
+  Cube:
+    1:
+      translate: [0, 0, 0]
+    60:
+      translate: [0, 0.65, 0]
+      rotate: [0, 35, 20]
+      scale: [1.15, 1.15, 1.15]
+    120:
+      translate: [0, 0, 0]

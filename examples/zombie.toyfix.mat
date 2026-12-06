@@ -1,0 +1,85 @@
+TOYFIX_MATERIALS 1
+material "Barrier" ""
+property "baseColor" 3 0.949999988 0.699999988 0.180000007
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Conveyor" ""
+property "baseColor" 3 0.189999998 0.25999999 0.310000002
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Delivery marker" ""
+property "baseColor" 3 0.119999997 0.769999981 0.639999986
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Floor" ""
+property "baseColor" 3 0.189999998 0.209999993 0.209999993
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Gate post" ""
+property "baseColor" 3 0.180000007 0.660000026 0.629999995
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Infeed marker" ""
+property "baseColor" 3 0.850000024 0.610000014 0.119999997
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Parcel" ""
+property "baseColor" 3 0.899999976 0.379999995 0.0900000036
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Peeling paint" ""
+property "baseColor" 3 0.779999971 0.769999981 0.689999998
+property "diffuseMap" 1 2
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Stool" ""
+property "baseColor" 3 0.680000007 0.349999994 0.129999995
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Table legs" ""
+property "baseColor" 3 0.239999995 0.300000012 0.300000012
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Worktop" ""
+property "baseColor" 3 0.280000001 0.219999999 0.159999996
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "Zombie skin" ""
+property "baseColor" 3 1 1 1
+property "diffuseMap" 1 1
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0

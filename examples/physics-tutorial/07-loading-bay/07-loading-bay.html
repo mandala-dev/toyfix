@@ -1,0 +1,26 @@
+ï»¿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Physics Tutorial — Lesson 7</title>
+<style>
+:root { color-scheme: dark; }
+body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.2rem 3rem; background: #14171d; color: #dee5ed; font: 1rem/1.65 system-ui, sans-serif; }
+h1, h2 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #343d47; padding-bottom: .3rem; }
+a, code, kbd { color: #92e2ed; }
+li { margin: .45rem 0; }
+</style>
+</head>
+<body>
+<main>
+<a href="../06-inspection-gate/06-inspection-gate.html">Lesson 6. The Inspection Gate</a>
+<h1>Lesson 7. The Loading Bay</h1>
+<p>Press F5. The orange parcel stops at the yellow marker. Press Space to admit it. Watch the barrier rise before the parcel heads toward the green delivery marker.</p>
+<p>The gate mesh plays the 600 ms raise clip. The rule also starts a 650 ms dispatch timer. When the timer expires, Bullet gives the parcel its outbound velocity. The second sensor counts the delivery. The movie playhead can stay put.</p>
+<p>Restart with F7. Press Space, then P while the HUD reads OPENING. Ask Codex to inspect_rules. Look for admit_parcel and the remaining dispatch time. Press F8 and inspect again. The barrier and timer advance by one physics step together. Press P to resume.</p>
+<p>To make a movie, return to frame 1 in Edit mode. Press Shift+F5 and admit the parcel promptly. Press Enter after delivery. Press Shift+Enter to place the highlighted take at the movie playhead. Scrub to see the recorded barrier and parcel together. Shift+F12 exports the chosen render range.</p>
+<p>Select the baked take. Press Shift+Right to move both performances one frame later. Press Enter to inspect the take, then Esc to return. Camera cuts keep their original frames.</p>
+<p>Experiment: change the dispatch delay from 650 to 1200 in the Interactive YAML. Run again. The gate rises at the same speed, but the parcel waits longer before departure.</p>
+</main></body></html>

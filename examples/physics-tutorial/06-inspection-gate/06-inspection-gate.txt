@@ -1,0 +1,29 @@
+Lesson 6 - The Inspection Gate
+
+1. Press F5. Gravity slides the orange crate down the chute.
+The HUD reads WAITING FOR CRATE. When the leading edge
+enters the area between the cyan posts, the HUD switches to
+CRATE DETECTED - SCANNING. It reads CLEARED 1.6 seconds later.
+
+2. Press F7 to restart. Press P as the crate nears the
+posts, while the HUD still reads WAITING FOR CRATE. Tap F8
+to advance one physics step at a time. Watch for the step
+that changes the HUD. If you paused too late, restart.
+
+3. Leave the scene paused after detection. The clearance
+timer stays put even if you wait. Each tap of F8 advances
+it by 1/60 second. Press P to resume. At 1.6 simulated
+seconds after detection, CLEARED appears.
+
+The cyan posts mark the invisible Inspection_Zone. The
+sensor reports entry without blocking the crate. The event
+names both the crate and the zone. The scanned flag allows
+one inspection per run, and F7 resets it along with the crate.
+
+The movie playhead can stay at frame 1. Bullet3 moves the
+crate and reports entry. The YAML rules change the HUD and
+start the timer. The timer counts physics steps.
+
+Experiment: press Esc and change 'after clearance 1600'
+to 'after clearance 4000' in the Interactive YAML. Press F5
+again. The crate slides as before. Only clearance takes longer.

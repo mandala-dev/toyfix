@@ -1,0 +1,25 @@
+Lesson 1. A crate on a lift
+
+F4 or Esc closes these notes. Scroll with the wheel,
+arrow keys, or Page Up and Page Down.
+
+First, try the lift in Edit mode.
+
+1. Scrub from frame 25 to frame 73.
+2. Watch the blue platform rise while the crate stays put.
+3. Select the lift to see its transform keys.
+
+Now try the same motion with physics.
+
+1. Press Ctrl+Home to return to frame 1.
+2. Press F5 to enter Interactive mode.
+3. Press Space to play. The crate rises with the lift.
+4. Pause partway up. The lift stops and the crate can settle.
+5. Resume with Space. At the top, click the crate to kick it.
+6. Press Esc to return to the authored scene.
+
+The blue lift gets its pose from the timeline.
+The orange crate gets its pose from Bullet3.
+The floor stays at its starting pose.
+
+Open 01-lift.html for the full lesson and an exercise.

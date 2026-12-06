@@ -1,0 +1,9 @@
+version: 1
+clips:
+  raise:
+    easing: smooth
+    from_current: true
+    0:
+      translate: [0, 0, 0]
+    600:
+      translate: [0, 1.45, 0]

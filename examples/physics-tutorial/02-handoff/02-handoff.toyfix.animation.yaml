@@ -1,0 +1,9 @@
+version: 1
+nodes:
+  "Crate":
+    1:
+      translate: [0, 0, 0]
+    73:
+      translate: [4.8, 0, 0]
+    120:
+      translate: [4.8, 0, 0]

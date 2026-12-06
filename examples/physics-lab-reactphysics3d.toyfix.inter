@@ -1,0 +1,82 @@
+version: 1
+physics_engine: reactphysics3d
+physics:
+  Floor:
+    body: static
+    box: 19 0.4 9
+    layers: 3
+    restitution: 0.12
+  Trigger_Plate:
+    body: static
+    box: 1.55 0.1 1.4
+    sensor: true
+  High_Bounce:
+    body: dynamic
+    box: 0.68 0.68 0.68
+    restitution: 0.92
+    friction: 0.22
+    push: 0 5 0
+  Low_Bounce:
+    body: dynamic
+    box: 0.68 0.68 0.68
+    restitution: 0.04
+    friction: 0.22
+    push: 0 5 0
+  Filter_Shelf:
+    body: static
+    box: 1.45 0.15 1.45
+    layers: 1
+  Pass_Through:
+    body: dynamic
+    box: 0.7 0.7 0.7
+    layers: 2
+    push: 0 4.6 0
+  Ramp:
+    body: static
+    box: 3.5 0.18 4.4
+    friction: 0.18
+  Rolling_Sphere:
+    body: dynamic
+    sphere: 0.39
+    friction: 0.25
+    push: 0 2 4
+    spin: 5 0 0
+  Tumbling_Capsule:
+    body: dynamic
+    capsule: 0.28 0.7
+    friction: 0.28
+    push: 0 2 4
+    spin: 4 0 0
+  Hinge_Post:
+    body: static
+    box: 0.22 3.1 0.28
+  Pivoting_Beam:
+    body: dynamic
+    box: 1.8 0.34 0.34
+    hinge: -0.9 0 0
+    push: 0 4 0
+    spin: 0 0 4
+  Ball_Joint:
+    body: dynamic
+    box: 0.4 0.72 0.42
+    ball: 0 0.77 0
+    push: 2 0 3
+    spin: 1 0 3
+  Vertical_Slider:
+    body: dynamic
+    box: 0.5 0.55 0.47
+    slider: 0 0 0 -1.15 .15
+    push: 0 5 0
+  Fixed_Block:
+    body: dynamic
+    box: 0.66 0.49 0.48
+    fixed: 0 0 0
+    push: 3 3 0
+  Compound_Lever:
+    body: dynamic
+    box: 0.46 1.15 0.5
+    extra_box: 1.3 0.32 0.48 0 0.52 0
+    friction: 0.23
+    density: 2.8
+    push: 0 1 3.4
+    spin: 4 0 4

@@ -1,0 +1,9 @@
+CRT channel buttons
+
+Press F5. Hold Up or Down to push its triangle. Release the key and the button returns. Try holding both arrows, then releasing one. Each button also accepts a mouse press. Drag away before releasing to see which mesh gets the release.
+
+Each input handler emits a named signal. Both the Up arrow and the up mesh emit up-press, so only one handler needs to know which clip moves the button. Key repeat never restarts the clip. Try tapping again during the return: the next clip starts from the current pose.
+
+Press F10 during Interactive to try the same action directly. In Scheme enter (emit 'signal 'up-press). In YAML enter emit: [signal, up-press]. Send up-release to return the button. Esc closes the console. P pauses the run and releases held inputs.
+
+The screen starts on TestCard. Up advances to Signal, then Static, then wraps. Down runs backward. Each press changes the channel once; release only returns the button. Press P, then F10. Ask (current-look 'Screen) in Scheme or current-look: Screen in YAML. Restart with F7 to return to the first look.

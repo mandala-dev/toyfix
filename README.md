@@ -1,0 +1,410 @@
+# ToyFix
+
+![ToyFix artwork](artwork/ToyFix.png)
+
+ToyFix is a keyboard-first desktop tool for editing and rendering scenes through
+OpenGL ES 3.0. Animate node transforms and material properties, light the scene,
+cut between cameras, and export an MP4. Control the live viewport by hand or
+through Codex and MCP. Blender import and ToyFX shaders are supported.
+
+See the [development roadmap](docs/roadmap.html) for the planned native scene creation workflow, mesh gallery, and ToyFix visual looks.
+
+## Releases and license
+
+[Download ToyFix 0.5 for Linux or Windows](https://github.com/mandala-dev/toyfix/releases/tag/v0.5).
+Desktop releases advance in tenths (0.5, 0.6, 0.7). ToyFix's original software is
+[MIT licensed](LICENSE). Third-party software, fonts, artwork, meshes and other
+assets retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Build
+
+Check out [Plague Scheme](https://github.com/mandala-dev/plague-scheme) at revision `dbdc62139db9bd820a35db12488a037e7b0895c9` in the sibling directory `../plague-scheme`. CMake builds its embedding library with ToyFix.
+
+Initialize the BitGUI submodule from the repository root before configuring:
+
+~~~sh
+git submodule update --init third_party/bitgui
+~~~
+
+Install CMake, Ninja, Clang, SDL 3.2 or newer, and OpenGL ES 3 development headers and libraries. On Windows, run the commands in an x64 Visual Studio Developer
+Command Prompt with the C++ tools and Windows SDK installed. Use a Clang version
+compatible with the installed MSVC standard library. On Linux, use SDL's
+development package or build SDL from source. An EGL/GLES 3 driver and a
+display session are required for both preview and export. On Linux, native dialogs for saving and selecting assets
+require the XDG Desktop Portal with a file-chooser backend for your
+desktop, or Zenity on PATH. SDL selects the available backend automatically.
+
+```sh
+cmake --preset clang
+cmake --build --preset clang
+```
+
+The Linux build uses Mesa or a vendor GLES implementation. CMake looks for
+`GLES3/gl3.h` and the GLES client library (often named `libGLESv2` even
+when it implements ES 3). A separate GLES SDK such as ANGLE can be located
+with `CMAKE_PREFIX_PATH`; its matching EGL and GLES runtime libraries must
+be available to SDL and the executable. The `gles2` branch preserves the
+previous desktop OpenGL 2 renderer.
+
+For an SDL source checkout, configure with
+`cmake --preset clang -DTOYFIX_SDL_SOURCE=/path/to/SDL`. For an installed SDL
+outside the default discovery paths, pass `-DCMAKE_PREFIX_PATH=/path/to/install`.
+
+### Android debug APK
+
+The initial phone build targets 64-bit ARM, Android 8.0 (API 26) or newer,
+and OpenGL ES 3.0. It opens the bundled chair scene in landscape and keeps
+the editable project in app-private storage. The editor retains its desktop
+keyboard shortcuts. On the main Android viewport, tap **Orbit**, **Pan**, or
+**Zoom** in the top toolbar, then drag with the stylus or a finger. Drag up to
+zoom in and down to zoom out. Tap **Select** to pick objects again. The
+timeline remains available in every tool. On a keyboard, **Alt+1** through
+**Alt+4** select the four tools in order. **Alt+arrow keys** operate the
+selected navigation tool.
+
+On Linux, use the same submodules and sibling Plague Scheme checkout as the
+desktop build. Install JDK 17, CMake, Ninja, Bash and Python 3. Set
+`ANDROID_HOME` to the SDK directory and `JAVA_HOME` to the JDK. With Android
+command-line tools, install the following SDK components and build from the
+repository root:
+
+```sh
+sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" \
+    "build-tools;35.0.0" "ndk;28.2.13676358"
+git clone --depth 1 --branch release-3.4.20 https://github.com/libsdl-org/SDL.git ../SDL-android
+export TOYFIX_SDL_SOURCE="$PWD/../SDL-android"
+android/build-debug-apk.sh
+```
+
+Connect a phone with USB debugging enabled and authorize the computer on the
+phone. Install and launch from the repository root:
+
+```sh
+"$ANDROID_HOME/platform-tools/adb" install -r build/android/toyfix-arm64-debug.apk
+"$ANDROID_HOME/platform-tools/adb" shell am start -n dev.mandala.toyfix/.ToyFixActivity
+```
+
+## Scripted inspection gate
+
+**Ctrl+Shift+O** opens the workspace navigator. Browse with arrows, go up a directory with Backspace, open with Enter or double-click, and use **W** or right-click to set the workspace to a folder or a file?s containing folder. **Ctrl+F** filters the current listing. **Ctrl+O** opens the native file chooser. If it is unavailable on Linux, ToyFix opens an inline scene picker with Project, Home and Volumes shortcuts. Double-click or press Enter to open an entry, or use Ctrl+L to enter a path.
+
+Open the [gimbal lock bench](examples/gimbal-lock/gimbal.toyfix) and press **F5**. Try **T** to move the pointer, **L** to align two rotation axes, then **T** to repeat the same stroke at lock. **U** runs the Scheme recovery. **F4** opens the walkthrough. Press **V** to look through the mounted camera and **G** to track a beacon. Repeat the pass with the rings locked to see the shot drift. From home, press **D** for two near-lock takes: both reach the same final framing, but a 300 ms delay on one ring spoils the second crossing.
+
+Try the CRT buttons in [Scheme](examples/crt-buttons/scheme/buttons.toyfix) or [YAML](examples/crt-buttons/yaml/buttons.toyfix). Press **F5** and operate the buttons with the mouse or the **Up/Down** keys. Both inputs use the same signals. Press advances or reverses the screen through three project materials. Release returns the button.
+
+Open the [Scheme gate](examples/inspection-gate/scheme/gate.toyfix) or the [YAML gate](examples/inspection-gate/yaml/gate.toyfix). Press **F5** to watch the gate cycle. The parcel departs on clip completion and a named timer resets it at the outlet. **P** pauses and shows pending timers. **F8** advances one simulation step. **F10** opens the live project console. **F4** shows the experiment in the viewport. In the editor, select the barrier and press **O E** to edit its shared paint. See the [scripting guide](docs/index.html#scripting).
+
+## Export and preview
+
+Set the active camera, output resolution, frame rate, and frame range in
+Blender. In Blender 4.0, install [the add-on](blender/export_toyfix.py) through **Edit > Preferences > Add-ons > Install**, enable **ToyFix Scene Exporter**, then choose **File > Export > ToyFix Scene (.toyfix)**. For a background export:
+
+```sh
+blender -b scene.blend --python-exit-code 1 -P blender/export_toyfix.py -- scene.toyfix
+build/clang/toyfix scene.toyfix
+```
+
+Launching without a filename opens an empty, untitled scene. Its violet focus sphere marks
+the world origin. Press **Ctrl+N** for **Empty scene**, **Stool**, or **Zombie**.
+In Zombie, press **F5** to start the two-way parcel conveyor and watch the seated figure track it.
+
+Set `physics_engine = bullet3`, `reactphysics3d`, or `qu3e` in the `ToyFix.cfg`
+file to override the engine for all Interactive scenes on the next launch.
+With that setting omitted, each scene uses its sidecar setting or qu3e.
+Try `examples/box-physics-bullet3.toyfix` for the Bullet3 version of the demo.
+
+Passing a scene filename opens that project directly. The chair, workbench, CRT and
+zombie are in `examples/startup-chair.toyfix`. Press **Ctrl+O** in the app to
+open the scene picker. Keep any
+`scene.toyfix.texture-*.ppm` files beside the scene. The exporter samples the
+active camera's evaluated view and projection at every frame, including both
+ends of the range. It captures rigid mesh geometry on the first frame with split normals, the
+active UV map, and one RGB texture per material. The exporter samples node
+transforms relative to their parents at each frame. Mesh geometry stays fixed
+in node space, and ToyFix composes the transforms on the timeline. Blender
+Empties used as parents become transform-only nodes. Older flat scenes still
+open with their baked world-space geometry. In Blender, connect an Image Texture directly to a Principled BSDF's
+Base Color to export it. Untextured materials use their viewport diffuse color.
+Phong uses scene lights when present and a camera-relative fallback otherwise.
+
+- Click a visible mesh to select it. The title bar shows the mesh and its shader.
+- Press **F1** to open the [ToyFix guide](docs/index.html) in your browser.
+- Press **F2** to rename the selected node in the upper-left callout. **Enter**
+  confirms and **Esc** cancels.
+- **Ctrl+Z** undoes scene edits and viewport changes. **Ctrl+Y** or **Ctrl+Shift+Z** redoes them.
+  A viewport drag or burst of wheel zoom is one step. Playhead movement and saves do not enter the history.
+- Open a copy of [the empty scene](examples/empty/empty.toyfix) to start from scratch. Press **A** in Object mode for the Add HUD. Choose a mesh primitive, FBX import, camera, light, empty, or material. Click a row or use Up/Down and Enter. The new mesh starts at the active node origin or the scene root. MCP `add_primitive` accepts local X/Y/Z dimensions.
+- Press **O**, then **A** with a mesh selected or drop a `.shader` file into the viewport
+  to assign a shader. This changes the shader for every mesh using the selected
+  mesh's named material. Press **O**, then **P**, to restore Phong. Legacy per-mesh assignments use the
+  `scene.toyfix.shaders` sidecar.
+- **Ctrl+N** (**Cmd+N** on macOS) opens the new-scene HUD after the usual unsaved-changes prompt. Choose with the mouse or Up/Down and Enter. Esc keeps the current scene. Ctrl+S names the new project.
+- A floppy icon appears when the scene has unsaved edits. Press **Ctrl+S**
+  (or **Cmd+S**) or use the MCP command `save_scene` to save them. Use **Ctrl+Shift+S** (**Cmd+Shift+S** on macOS) for Save As. Subsequent saves go to the chosen file. The scene
+  file also remembers the viewport, playhead, and active node. Playback starts
+  paused when you reopen it. Moving or resizing the window marks the project
+  dirty and stays outside undo history. Window bounds and snapping are stored
+  in the scene file. Discard leaves the saved files untouched.
+- Clicking a mesh in a hierarchy selects its outermost group and outlines the
+  group in red. Click within that group again to select the next subgroup or
+  the individual mesh, which is outlined in cyan. **Shift+click** adds a node
+  or makes an already selected node active. **Shift+click** the active node to
+  remove it. When several nodes are selected, all outlines are cyan and only
+  the active node glows. Red indicates a group selected on its own.
+- Press **F** to frame the selection and set the orbit and zoom pivot. With
+  several nodes selected, the pivot is the centroid of their origins. With
+  nothing selected, **F** frames the whole scene.
+- Press **V**, then **FR**, **BA**, **TO**, **BO**, **LE**, or **RI** to look
+  at the focus from the front, back, top, bottom, left, or right along ToyFix world axes. Front is Y-up and looks down -Z. The lower-left
+  gizmo shows +X in red, +Y in green, and +Z in blue. Each command frames
+  the selection, or the whole scene if nothing is selected. The WCS gizmo
+  stays above the visible timeline stack.
+- The upper-left callout shows the selected node's name. The local axis gizmo
+  follows that node's origin. Press **F9**, then **F**, to cycle through
+  the bitmap fonts in the `fonts/` folder beside the executable.
+- Press **M** to move, **R** to rotate, or **S** to scale the selected node.
+  Optionally press **X**, **Y**, or **Z** to constrain the edit to a local axis.
+  Type a value and press **Enter**, or use a left drag and release to apply.
+  **Esc** cancels. Without an axis, a drag moves in the current view plane, rotates freely like a trackball, or
+  scales uniformly. Numeric moves default to local X.
+- **Shift + middle-drag** pans. **Middle-drag** or **Alt + left-drag** orbits
+  around the focus with world Y up.
+  The wheel zooms toward the focus, or toward the pointer before a focus is
+  set. **Page Up** zooms in, **Page Down** zooms out, and **Home** frames the whole scene.
+  **V**, then **R**, then **E** restores the imported camera view. These controls affect only
+  the preview.
+- The main timeline drives camera cuts, node poses, material properties, and
+  shader time. The arrangement shows one strip per placement. Select a strip with Up/Down or a click. Drag it or use Shift+Left/Right to move it. Enter or a double-click opens it in local time. Esc returns to the arrangement.
+  **Ctrl+T** shows or hides the timeline stack.
+  A selected mesh's named material appears in the stack once, even when shared.
+  Select a camera and press **C** to cut to it at the playhead, **Shift+C** to
+  remove the cut, or **F12** to render the current inspection camera. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Movie export follows timeline cuts. Select a node and press **C** for its clips. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
+  On a single camera, **O**, then **C** opens its clips. Choose **New clip...**, type a
+  name, and press **Enter**. The clip opens at local frame zero. Scrub, pose
+  with M/R/S, and press **K** to set keys. **Esc** returns to the movie.
+  Double-click a library row or press **Enter** to inspect its source.
+  Drag a row onto the movie ruler, or press **Shift+Enter** to place it at
+  the movie playhead. **F6** opens the recording set. Click rows or use Up/Down and Space to choose actors. Enter applies the set and Esc cancels. During a Shift+F5 run, **Enter** adds a recording to the library and selects it.
+  Use the wheel over the ruler to zoom and middle-drag to pan. Drag either
+  amber render marker to move it, or click it to type its frame. Drag a key or cut to retime it, or select it and press **Enter** for an exact frame.
+  Drag the playhead to seek. Use its play button or **Space** to play or pause.
+  **Left/Right** step one frame. **Ctrl+Home** jumps to the first frame and **End** jumps to the last.
+- Press **F5** to enter Interactive mode. Click the startup CRT's channel
+  buttons to change its shader. **F7** restarts the run. In a Bullet3 rigid-body
+  scene, pause with **P** and press **F8** to advance one physics tick.
+  **Esc** returns to editing.
+- Open `examples/box-physics.toyfix` and press **F5** to try box physics.
+  Click a crate to push it. **Esc** restores the authored arrangement.
+
+Press **O**, then **S**, to toggle smooth or flat shading on a selected mesh.
+
+### Vertex editing
+
+Select a mesh and press **Tab**. Click a vertex, **Shift+click** to add or
+remove vertices, or press **A** to select all. Use **M** and **S** with numeric
+entry or a left drag. **F9**, then **A**, chooses the MSAA level for preview and export
+(default 4×, saved in the scene file). **F9**, then **S**, toggles vertex snapping against
+other scene geometry. Press **Tab** again to return to object mode. Saved
+scenes and new Blender exports keep triangle and quad faces in ToyFix v3.
+Older scenes still load. Try `examples/quad-panel.toyfix`.
+
+### Keyframe animation
+
+Save writes node and material keys to `scene.toyfix.animation.yaml`. Node
+keys store local translation, Euler rotation, and scale at absolute frames.
+Each outgoing node segment can be linear, smooth, or hold. Material properties
+interpolate linearly between their own keys. See the [guide](docs/index.html#timeline)
+for editing and the sidecar format.
+
+### Materials, lights, and cameras
+
+New materials use built-in Phong. Each mesh can reference one shared material.
+Select a mesh and press **O**, then **M** to assign a project material. The
+stool project includes Ochre, Slate, and Scanlines. Its `studio-stool.toyfix.mat`
+shows how to reference reusable presets. Press **C** on a mesh to create or open a shared material clip. Choose a property row, press **K** at a local frame, type its value and confirm with **Enter**. **E** edits an existing key. For RGB or RGBA values, click **[color picker]** or press **Tab** in the value editor. The picker opens in HSV. **M** switches to RGB. Store reusable colors in the project palette. **Shift+Enter** in the clip browser places the clip on the movie timeline. The startup workbench has a placed Phong color clip named **Patina**. MCP also creates point, directional, spot, and area
+lights and captures the viewport into scene cameras. The exported video follows
+timeline cuts and uses the first camera node before the first cut. See the
+[guide](docs/index.html#stage) for the controls and [MCP tools](docs/index.html#codex).
+
+### Rigged characters
+
+Drop FBX files onto the viewport or choose one with **Ctrl+O** to import its mesh hierarchy, diffuse
+textures, and skeletal takes into the current scene. The imported group goes
+under the active node, or at the scene root if nothing is selected. Files dropped together share that parent. Embedded
+textures and images beside the FBX are supported. ToyFix copies them into
+`fbx-assets/` alongside the project and stores relative paths on save.
+
+You can also import one skinned FBX or Blender project with MCP `add_character`.
+That command uses Blender to convert
+the file in the background. New characters hold the first sample of their first
+take as their default pose. To animate one, select it, press **C**, highlight a
+skeletal clip and press **Shift+Enter** to place it at the playhead. **Delete**
+removes a selected strip while keeping its source clip. Through MCP, use
+`set_character_clip` to place a take, trim its source samples, or loop it.
+Diffuse images connected directly to Principled BSDF Base Color import with the
+active UV map. If a legacy Blender file contains an unlinked image, pass its
+datablock name as `diffuse_image`. ToyFix stores the converted texture alongside
+the scene assets and uses a relative path.
+The startup scene uses the Walk take from the CC0 `models/zombie.fbx` and the
+packed `Zombie.png` image and UVs from `models/Zombie.blend`.
+
+### Launch an Interactive project
+
+```sh
+toyfix --interactive --no-mouse-camera examples/air-hockey/air-hockey.toyfix
+```
+
+**-i** or **--interactive** starts the same unrecorded run as **F5**. Mouse
+camera controls default to enabled. **--no-mouse-camera** disables mouse pan,
+orbit and wheel zoom during Interactive runs in this window. Gameplay clicks
+and keyboard controls still work. **Esc** returns to the editor. Use **--help**
+for the complete command line.
+
+### Windows crash reports
+
+If ToyFix encounters an unhandled Windows exception, it attempts to write a
+local minidump in `%LOCALAPPDATA%\ToyFix\Crashes` before Windows terminates
+the process. A dump includes thread stacks and can contain private data.
+Share it only if you choose to. Fatal errors that bypass exception filters
+(such as fast-fail), a debugger, or a damaged process can prevent a dump.
+
+The Windows x64 Clang preset produces `toyfix.pdb` beside `toyfix.exe`.
+Archive the executable and PDB together for each build you distribute. To
+diagnose a report, open the `.dmp` in Visual Studio or WinDbg and point the
+symbol and image paths at that build. A later rebuild can have different symbols.
+
+### Mesh textures
+
+Select a mesh with a material and press **O**, **T** to choose a diffuse, normal,
+specular or cutout opacity map, or an image input of a custom shader. Register
+external PNG, JPEG or PPM images here. Saving writes relative references to
+`scene.toyfix.images`. Key image choices in a material clip with **K**.
+In vertex edit mode, **U** edits the UV coordinates of a selected face corner.
+
+### Fragment shaders
+
+Use `mainImage(out vec4 color, in vec2 coord)` in a plain shader or in the
+ToyFX text format with `*** Info`, `*** Common`, `*** Buffer A` through
+`*** Buffer D`, and `*** Image`. Write GLSL ES 3.00 with `texture` or the legacy
+`texture2D` alias for 2D sampling. The app maps ordinary
+single-pass shaders to normalized mesh UVs. Shaders with buffers, explicit
+channels, or `iResolution` receive pixel coordinates derived from the UVs.
+
+Each pass can bind up to four inputs. Declare them with comments in that pass.
+Paths are relative to the shader file.
+
+```glsl
+// iChannel0: textures/grain.png filter=nearest wrap=repeat vflip=yes
+// iChannel2: Buffer A
+```
+
+PNG and JPEG inputs default to mipmap filtering, repeat wrapping, and vertical
+flipping. Buffer inputs default to linear filtering and clamp wrapping.
+Buffers render at the scene resolution in A-to-D order. A reference to the
+current or a later buffer reads its previous frame. Feedback replays from
+frame one as needed when seeking. Multipass shaders require OpenGL
+ES framebuffer support for renderable floating-point color textures.
+
+ToyFix supplies `iTime`, `iTimeDelta`, `iFrameRate`, `iFrame`, `iResolution`,
+`iChannelResolution`, and `iChannel0` through `iChannel3` for 2D inputs.
+The [Escape example](examples/sh16b-escape.toyfix) assigns an animated two-pass tunnel shader to a single rectangle.
+
+### MP4 export
+
+Save the scene, then press **Shift+F12** and choose an MP4 destination.
+**F9**, then **P**, toggles the configured postprocessing shader in the live viewport.
+Export uses the project shader setting independently of the live toggle.
+
+Install Python 3 and FFmpeg with the libx264 encoder. The desktop shortcut uses Python from PATH
+(`pythonw.exe` on Windows and `python3` on Linux). The renderer streams
+frames at the scene resolution and frame rate. The encoder pads odd
+dimensions by one pixel and writes 8-bit H.264 in MP4 for broad playback compatibility.
+
+```sh
+python render_video.py build/clang/toyfix scene.toyfix output.mp4
+```
+
+### Try the demo
+
+```sh
+blender -b --python-exit-code 1 -P examples/make_demo.py -- build/demo.blend
+blender -b build/demo.blend --python-exit-code 1 -P blender/export_toyfix.py -- build/demo.toyfix
+build/clang/toyfix build/demo.toyfix
+```
+
+The demo has a textured cube, a sphere for trying the UV shader, and a keyed
+camera move.
+
+## Physics tutorial
+
+[Lesson 1: A crate on a lift](examples/physics-tutorial/01-lift.html) walks through
+static, kinematic, and dynamic bodies with a runnable Bullet3 scene.
+[Lesson 2: Nudge a moving crate](examples/physics-tutorial/02-handoff/02-handoff.html)
+shows how a keyed body can carry its velocity into a physics run. Press **F4**
+inside a lesson scene to read its project notes.
+[Lesson 3: Return to the loop](examples/physics-tutorial/03-shuttle/03-shuttle.html)
+adds a local loop, contact handoff, and recovery after settling.
+[Lesson 4: Record a take](examples/physics-tutorial/04-record-take/04-record-take.html)
+bakes physics motion so you can edit camera cuts afterward.
+[Lesson 5: Record a material response](examples/physics-tutorial/05-material-take/05-material-take.html)
+captures the floodgate's evaluated material properties alongside the rigid poses.
+[Lesson 6: The Inspection Gate](examples/physics-tutorial/06-inspection-gate/06-inspection-gate.html)
+uses a sensor entry to start a timer that advances with physics.
+[Lesson 7: The Loading Bay](examples/physics-tutorial/07-loading-bay/07-loading-bay.html) records a rule-triggered barrier clip alongside a parcel.
+
+## Control ToyFix from Codex
+
+Build and launch ToyFix. The local MCP server uses Python 3 and discovers
+open ToyFix windows from the same build. If one window is open, Codex attaches
+automatically. If several are open, use `list_windows` and `attach_window`.
+`open_scene` starts a window if none is open. Windows remain open between
+Codex threads, and reconnecting lets you continue editing the same scene.
+
+Register the server on Windows, then reopen the Codex thread.
+
+```powershell
+codex mcp add toyfix -- python C:/grudla/repos/toyfix/toyfix_mcp.py
+```
+
+On Linux, use `python3` and the absolute path to your checkout. If Codex cannot
+find Python on PATH, use the absolute Python executable path. For a custom
+ToyFix build, pass `--app /path/to/toyfix` after the script path.
+
+The server exposes `list_windows`, `attach_window`, `open_scene`, `get_state`, `set_frame`, `set_playing`,
+`save_scene`, `select_mesh`, `add_rectangle`, `add_mesh`, `remove_mesh`, `rotate_node`, `assign_shader`, `focus_view`, `orbit_view`, `set_view`, `reset_view`, and `render_video`. It accepts
+paths relative to the repository or absolute paths. Mesh additions and removals
+update the live viewport without reopening the scene. Use
+`add_mesh` to bring a named mesh and its textures in from another ToyFix scene,
+or `add_rectangle` to create a new panel. `assign_shader` updates the selected mesh. Pass a null shader path to restore Phong. Use `save_scene` to persist edits. Video
+export uses FFmpeg and may need a longer Codex tool timeout. You can set it
+with the following entry in Codex's `config.toml` instead of using the CLI.
+
+```toml
+[mcp_servers.toyfix]
+command = "python"
+args = ["C:/grudla/repos/toyfix/toyfix_mcp.py"]
+tool_timeout_sec = 300
+```
+
+Try asking Codex to open `examples/two-shader-panels.toyfix`, seek to frame
+84, and report both mesh names and their shaders.
+
+
+### Rigid arm example
+
+Open [rigid-arm.toyfix](examples/rigid-arm.toyfix) and press **Space**. The
+shoulder, elbow, and wrist are parented nodes with sampled Blender keyframes.
+The preview and object picking use the same transforms at each frame.
+Parent links and world positions are available in MCP `get_state`.
+
+Try asking Codex to seek to frame 40 and rotate **Shoulder** 25 degrees
+around Z. `rotate_node` applies an offset in parent space to each sample,
+preserving the node's pivot and moving its descendants live. Removing a node
+keeps its surviving children at their existing world poses throughout the
+timeline. Importing an individual mesh from a hierarchy uses its first-frame
+world pose.
+
+Generate editable Blender source with
+`blender -b --python-exit-code 1 -P examples/make_rigid_arm.py -- build/rigid-arm.blend`.
+This workflow covers rigid object hierarchies. Mesh deformation, armature
+skinning, and inverse kinematics are outside the exporter.

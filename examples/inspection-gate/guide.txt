@@ -1,0 +1,20 @@
+Inspection gate | Live project scripting
+
+F5 starts the conveyor. The orange parcel crosses the infeed sensor. Its handler stops the parcel and plays the raise clip on Barrier. When that clip reaches its last key, the parcel moves again. At the outlet the parcel stops and the gate lowers. A 1500 ms timer sends the parcel back for the next cycle. You can inspect that clip by selecting Barrier in the editor and pressing C.
+
+Try stepping the handler yourself. Press F7 to restart, then P immediately to pause before the parcel reaches the sensor. Press F10 to open the project console. Enter the expression for your project and press Enter.
+
+Scheme
+(emit 'entered 'Parcel 'Infeed)
+(inspect 'Barrier)
+admissions
+
+YAML
+emit: [entered, Parcel, Infeed]
+inspect: Barrier
+
+The emitted event runs the same handler as a physical crossing. The clip starts at the paused simulation time. Press F8 several times and inspect Barrier again. Its Y coordinate increases. Up recalls previous input. Esc closes the console. P resumes. Esc in the viewport returns to editing.
+
+Pause at the outlet to see reload and its remaining milliseconds in the HUD. F8 advances the countdown by one simulation step. In F10 try (after 'reload 3000) or, in YAML, after: [reload, 3000]. This replaces the pending countdown. To hold the parcel at the outlet indefinitely, enter (cancel-timer 'reload) or cancel-timer: reload. Schedule reload again to send the next parcel. F7 starts a fresh run.
+
+Select Barrier, press O then E, choose baseColor and press Enter. Type three comma-separated components, or press Tab for the color picker. Confirm and save with Ctrl+S. Reopen to see the new paint. The hand-written interaction file stays intact.

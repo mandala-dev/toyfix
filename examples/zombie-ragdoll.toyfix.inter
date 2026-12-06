@@ -1,0 +1,7 @@
+version: 1
+physics_engine: bullet3
+physics:
+  Platform:
+    body: static
+    box: 7.5 0.4 5
+    friction: 0.72

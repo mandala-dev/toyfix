@@ -1,0 +1,16 @@
+Lesson 4. Record the take, then move the camera
+
+F4 or Esc closes these notes.
+
+Press Shift+F5 to enter Interactive mode with recording. Click the blue nudger.
+Let the crate get hit and return to its loop.
+Press Enter to bake both actors into a take. Press Shift+Enter
+to place the highlighted take at the movie playhead.
+
+Scrub backward and forward through the impact.
+Press F12 to see the render camera.
+In Edit mode, find Low_Camera with Ctrl+F and press C
+at the playhead to cut to it. Move that cut and compare.
+
+Save your take, then use Shift+F12 to export it.
+Open 04-record-take.html for the full exercise.

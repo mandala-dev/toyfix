@@ -1,0 +1,165 @@
+version: 1
+physics_engine: bullet3
+inputs:
+  left: Left
+  right: Right
+  up: Up
+  down: Down
+  serve: Space
+state:
+  # 0 ready, 1 waiting to serve, 2 playing, 3 finished, 4 checking the score.
+  phase: 0
+  player: 0
+  cpu: 0
+  direction: 0
+rules:
+  instructions:
+    when: start
+    do: hud YOU $player - $cpu CPU   SPACE TO SERVE
+  first_serve:
+    when: pressed serve
+    if: phase == 0
+    do: set phase 1; after serve 450; hud YOU $player - $cpu CPU   GET READY
+  restart_match:
+    when: pressed serve
+    if: phase == 3
+    do: set player 0; set cpu 0; set direction 0; set phase 1; after serve 450; hud YOU $player - $cpu CPU   GET READY
+  send_to_cpu:
+    when: timer serve
+    if: direction == 0
+    do: velocity Puck 1.82 0 -7; set phase 2; hud YOU $player - $cpu CPU   ARROW KEYS MOVE
+  send_to_player:
+    when: timer serve
+    if: direction == 1
+    do: velocity Puck -2.6 0 7; set phase 2; hud YOU $player - $cpu CPU   ARROW KEYS MOVE
+  paddle_left:
+    when: held left
+    do: move Player_Paddle x -7.5 -2.45 2.45
+  paddle_right:
+    when: held right
+    do: move Player_Paddle x 7.5 -2.45 2.45
+  # Leave room for the paddle radius at the center line and end rail.
+  paddle_up:
+    when: held up
+    do: move Player_Paddle z -7.5 0.46 4
+  paddle_down:
+    when: held down
+    do: move Player_Paddle z 7.5 0.46 4
+  paddle_cpu:
+    when: step
+    if: phase == 2
+    do: follow Opponent_Paddle Puck x 3.2 -2.45 2.45
+  score_player:
+    when: entered Puck Opponent_Goal
+    if: phase == 2
+    do: add player 1; reset Puck; set direction 1; set phase 4
+  score_cpu:
+    when: entered Puck Player_Goal
+    if: phase == 2
+    do: add cpu 1; reset Puck; set direction 0; set phase 4
+  recover:
+    when: outside Puck
+    if: phase == 2
+    do: set phase 4
+  # Rules run in file order. Check for a winner before scheduling another serve.
+  player_wins:
+    when: step
+    if: player >= 3
+    do: set phase 3; hud YOU $player - $cpu CPU   YOU WIN   SPACE TO RETRY
+  cpu_wins:
+    when: step
+    if: cpu >= 3
+    do: set phase 3; hud YOU $player - $cpu CPU   CPU WINS   SPACE TO RETRY
+  next_serve:
+    when: step
+    if: phase == 4
+    do: set phase 1; after serve 650; hud YOU $player - $cpu CPU   NEXT SERVE
+physics:
+  Player_End_L:
+    body: static
+    box: 1.78 0.32 0.28
+    friction: 0
+    restitution: 1
+  Player_End_R:
+    body: static
+    box: 1.78 0.32 0.28
+    friction: 0
+    restitution: 1
+  Player_Goal_Back:
+    body: static
+    box: 2.84 0.32 0.22
+    friction: 0
+    restitution: 1
+  Player_Goal:
+    body: static
+    box: 2.66 0.65 0.30
+    sensor: true
+  Player_Paddle:
+    body: kinematic
+    cylinder: 0.46 0.43
+    friction: 0
+    restitution: 1
+  Opponent_End_L:
+    body: static
+    box: 1.78 0.32 0.28
+    friction: 0
+    restitution: 1
+  Opponent_End_R:
+    body: static
+    box: 1.78 0.32 0.28
+    friction: 0
+    restitution: 1
+  Opponent_Goal_Back:
+    body: static
+    box: 2.84 0.32 0.22
+    friction: 0
+    restitution: 1
+  Opponent_Goal:
+    body: static
+    box: 2.66 0.65 0.30
+    sensor: true
+  Opponent_Paddle:
+    body: kinematic
+    cylinder: 0.46 0.43
+    friction: 0
+    restitution: 1
+  Left_Rail:
+    body: static
+    box: 0.26 0.32 10.22
+    friction: 0
+    restitution: 1
+  Left_Rear_Rail_-1:
+    body: static
+    box: 1.76 0.32 0.22
+    friction: 0
+    restitution: 1
+  Left_Rear_Rail_1:
+    body: static
+    box: 1.76 0.32 0.22
+    friction: 0
+    restitution: 1
+  Right_Rail:
+    body: static
+    box: 0.26 0.32 10.22
+    friction: 0
+    restitution: 1
+  Right_Rear_Rail_-1:
+    body: static
+    box: 1.76 0.32 0.22
+    friction: 0
+    restitution: 1
+  Right_Rear_Rail_1:
+    body: static
+    box: 1.76 0.32 0.22
+    friction: 0
+    restitution: 1
+  Puck:
+    body: dynamic
+    cylinder: 0.235 0.16
+    friction: 0
+    restitution: 1
+    linear_factor: 1 0 1
+    angular_factor: 0 0 0
+    ccd_radius: 0.06
+    push: 0 0 0
+    reset_bounds: 3.45 1 5.18

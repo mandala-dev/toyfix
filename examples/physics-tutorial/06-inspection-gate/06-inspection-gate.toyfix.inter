@@ -1,0 +1,38 @@
+version: 1
+physics_engine: bullet3
+state:
+  scanned: 0
+rules:
+  ready:
+    when: start
+    do: hud WAITING FOR CRATE
+  detect_crate:
+    when: entered Crate Inspection_Zone
+    if: scanned == 0
+    do: set scanned 1; hud CRATE DETECTED - SCANNING; after clearance 1600
+  clear_crate:
+    when: timer clearance
+    do: hud CLEARED
+physics:
+  Chute:
+    body: static
+    box: 8 .24 1.7
+    friction: 0
+  Crate:
+    body: dynamic
+    box: .65 .62 .65
+    friction: 0
+    restitution: 0
+    push: 0 0 0
+  Inspection_Zone:
+    body: static
+    box: .24 1.5 1.7
+    sensor: true
+  Catch_Tray:
+    body: static
+    box: 2.4 .24 1.7
+    friction: .7
+  End_Stop:
+    body: static
+    box: .25 .9 1.7
+    restitution: 0

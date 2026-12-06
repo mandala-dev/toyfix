@@ -1,0 +1,71 @@
+#pragma once
+
+namespace bitgui { class Canvas; }
+
+#include "multisampling.hpp"
+
+#include "mesh_edit.hpp"
+#include "shader_effect.hpp"
+
+#include <unordered_map>
+
+inline constexpr std::array<float, 3> selectionOutlineCyan{.22f, .93f, 1};
+
+enum class RenderPass { scene, objectIds, vertexDepth };
+
+struct Viewport { int x, y, width, height; };
+
+struct SkinPoseOverride;
+
+class Renderer {
+    Shaders gl;
+    GlBuffer overlayVertices{gl};
+    GlBuffer focusSphere{gl};
+    GLuint focusProgram;
+    Shaders::Transform focusTransform;
+    static constexpr int sphereRings = 8, sphereSides = 16;
+    GLuint flat;
+    Shaders::Transform flatTransform;
+    GLint flatColor;
+    int supportedLights;
+    GLuint phong;
+    Shaders::Transform phongTransform;
+    GLint phongColor, gloss, lightCount;
+    PFNGLACTIVETEXTUREPROC activeTexture = glProc<PFNGLACTIVETEXTUREPROC>("glActiveTexture");
+    std::array<GLint,4> mapEnabled{};
+    GLint pickPass;
+    std::unordered_map<fs::path, GLuint> textures;
+    std::unique_ptr<ShaderEffect> postprocess;
+
+    void setLights(const std::vector<Matrix>& poses, const Matrix& view) const;
+    void drawFocusSphere(const ViewFocus& focus, const Camera& camera, Viewport view) const;
+    void drawMeshOverlay(const Object& object, const MeshSelection& selection,
+                         const Matrix& view, const Matrix& projection) const;
+    void drawStageNodes(int frame, const std::vector<Matrix>& poses, const Camera& camera, Viewport view, bool picking,
+                        int selected, const std::vector<std::pair<int, bool>>* secondary) const;
+
+public:
+    Multisampling msaa;
+    Scene scene;
+
+    void setPostprocess(const fs::path& path);
+    int lightLimit() const { return supportedLights; }
+    explicit Renderer(Scene loaded);
+    ~Renderer();
+    GLuint prepareTexture(const fs::path& path);
+    void prepareMesh(Object& object);
+    void assign(Object& object, fs::path path) const;
+    std::shared_ptr<ShaderEffect> loadEffect(const fs::path& path) const;
+    void drawUvFace(int width,int height,Viewport tile,const Batch& batch,size_t corner);
+    void flushHud(bitgui::Canvas& canvas, int width, int height);
+    void draw(int frame, Viewport view, RenderPass pass = RenderPass::scene, const Navigation& nav = {},
+              int selected = -1, int previewBar = 0, bool groupSelected = false,
+              const std::vector<const InteractiveLook*>* runLooks = nullptr, int runFrame = 0,
+              const std::vector<Matrix>* runLocalOffsets = nullptr,
+              std::array<int, 2> drawableSize = {},
+              const MeshSelection* meshSelection = nullptr,
+              const std::vector<std::pair<int, bool>>* secondarySelection = nullptr,
+              bool exporting = false, const SkinPoseOverride* skinOverride = nullptr,
+              const MaterialFrames* runMaterialFrames = nullptr,
+              bool applyPostprocess = false, bool renderInspectionView = false) const;
+};

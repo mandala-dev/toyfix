@@ -1,0 +1,11 @@
+version: 1
+clips:
+  shuttle:
+    loop: true
+    easing: smooth
+    0:
+      translate: [0, 0, 0]
+    1500:
+      translate: [2.5, 0, 0]
+    3000:
+      translate: [0, 0, 0]

@@ -1,0 +1,41 @@
+#pragma once
+
+#include "scene.hpp"
+
+struct SkinWeight {
+    size_t bone;
+    float weight;
+};
+
+struct SkinClip {
+    std::string name;
+    double fps;
+    int samples;
+    std::vector<Matrix> transforms;
+};
+
+// A child node supplies a mesh-local delta to a set of deform bones.
+struct SkinControl {
+    std::string node;
+    Matrix inverseBind;
+    std::vector<size_t> bones;
+};
+
+struct Skin {
+    std::vector<SkinControl> controls;
+    size_t bones;
+    std::map<unsigned, std::vector<SkinWeight>> weights;
+    std::vector<SkinClip> clips;
+};
+
+struct SkinPoseOverride {
+    size_t node;
+    std::vector<Matrix> palette;
+};
+
+void readSkins(Scene& scene, std::istream& in);
+void writeSkins(const Scene& scene, std::ostream& out);
+std::vector<Matrix> skinPalette(const Object& object, int frame, double fps, const SkinPlacement* preview = nullptr);
+void applySkinControls(const Scene& scene, size_t mesh, const std::vector<Matrix>& world,
+                       std::vector<Matrix>& palette);
+void deformSkin(const Skin& skin, const std::vector<Matrix>& palette, std::vector<Vertex>& vertices);

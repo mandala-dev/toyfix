@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Internal Product and Release Notes</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 3rem auto; padding: 0 1.25rem 3rem; max-width: 52rem; background: #14171d; color: #dee5ed; font: 1rem/1.55 system-ui, sans-serif; }
+h1, h2, h3 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; }
+a { color: #92e2ed; }
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: .4rem .7rem .4rem 0; border-bottom: 1px solid #343d47; text-align: left; vertical-align: top; }
+li + li { margin-top: .35rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>ToyFix Internal Product and Release Notes</h1>
+<p><strong>Internal working notes.</strong> Prices, market estimates, platform requirements, and tax rules are research snapshots. Recheck them before setting a price, signing up for a provider, or releasing a build. Product implementation milestones live in the <a href="roadmap.html">development roadmap</a>.</p>
+<nav aria-label="Contents">
+<a href="#direction">Direction</a> ? <a href="#competition">Competition</a> ? <a href="#names">Names</a> ?
+<a href="#distribution">Distribution</a> ? <a href="#licensing">Licensing</a> ? <a href="#price">Price</a> ?
+<a href="#payments">Hosting and payments</a> ? <a href="#germany">Germany</a> ? <a href="#decisions">Open decisions</a>
+</nav>
+
+<h2 id="direction">Product direction and first audience</h2>
+<p>Keep the Go-inspired rule of a small feature set and one clear workflow per task. Keep the nerdy feel: a fixed workspace, keyboard commands, bitmap text, and a live viewport. Use MCP to let an agent inspect and edit the same scene. Mesh geometry parameters start as MCP operations. The app still lets people browse and place gallery items and use ordinary transforms.</p>
+<p>Suggested first audience: game artists and worldbuilders making short, stylized shots. Lead with a quick neon alley reveal and use a Bauhaus visualization and a classroom lever lesson to test whether the same tools transfer. For teachers, live presentation is the primary workflow. Full-screen cues reuse the existing timeline, with video export still useful for sharing. The wider use cases are validation scenarios for the shared workflow.</p>
+<p>Native creation is the core direction. Keep the Blender-to-ToyFix exporter and legacy shader loading as compatibility paths. Export back to Blender is optional future work, particularly where multipass effects would need baking or a fallback.</p>
+
+<h2 id="competition">Competition and reference points</h2>
+<p>Focused creative tools were the comparison set. General authoring suites such as Maya and Blender were excluded from this comparison.</p>
+<table>
+<thead><tr><th scope="col">Reference</th><th scope="col">What to take from it</th></tr></thead>
+<tbody>
+<tr><td><a href="https://www.roomsketcher.com/features/live-3d-floor-plans/">RoomSketcher</a></td><td>A floor plan becomes a live interior walkthrough. Make the jump from layout to a useful camera view easy.</td></tr>
+<tr><td><a href="https://www.d5render.com/solutions/interior">D5 Render</a></td><td>See materials and lighting in context immediately. The reference is the feedback loop rather than the size of its asset library.</td></tr>
+<tr><td><a href="https://www.twinmotion.com/uses/architecture">Twinmotion</a></td><td>Useful reference for getting from an imported scene to a finished walkthrough or shot.</td></tr>
+<tr><td><a href="https://www.world-creator.com/en/features.phtml">World Creator</a></td><td>Landscape controls are framed around visible effects such as terrain shaping and erosion.</td></tr>
+<tr><td><a href="https://store.steampowered.com/app/2198150/Tiny_Glade/">Tiny Glade</a></td><td>A few gestures produce coherent little dioramas. Useful reference for fast placement and a low-friction first result.</td></tr>
+<tr><td><a href="https://www.esri.com/en-us/arcgis/products/arcgis-cityengine/overview">CityEngine</a></td><td>Rules make consistent changes across a block possible. ToyFix can start with typed parts and repeated instances.</td></tr>
+<tr><td><a href="https://store.steampowered.com/app/2379910/Dystopika/">Dystopika</a></td><td>A small cyberpunk sandbox with a consistent visual identity. Closest reference for mood and scope. The ToyFix pitch adds camera authoring, video, and optional agent control.</td></tr>
+</tbody>
+</table>
+<h3>Dystopika sales estimate</h3>
+<p>Working estimate from the discussion: approximately <strong>170,000 Steam copies</strong>, with a rough planning range of <strong>100,000?250,000</strong>. No developer or publisher total was found. This is our synthesis, not a confidence interval or a ToyFix forecast. <a href="https://coilr.org/game/2379910">Coilr</a> reported about 170,000 in one snapshot. <a href="https://www.puregamestats.com/game/2379910/dystopika">PureGameStats</a> reported about 93,000. <a href="https://steamdb.info/app/2379910/charts/">SteamDB</a> displayed ownership estimates of about 204,000 from VG Insights and 221,000 from Gamalytic. Owners can include promotional keys and are a cross-check, not a paid-sales count.</p>
+
+<h2 id="names">Naming</h2>
+<p><strong>ToyFix remains the working name.</strong> The desired sound is percussive, scrappy, and slightly punk. Ideas: <strong>Kerplunk</strong> (playful impact), <strong>Skronk</strong> (rough amp sound), <strong>Kerchunk</strong> (mechanical switch), <strong>Jankbang</strong> (loud and self-aware), <strong>Clankbox</strong> (a noisy little machine), <strong>Scuff</strong> (worn-in tool), and <strong>Thunk</strong> (mechanical keypress). Initial ToyFix searches found no public renderer with the name. This was a web search, not clearance.</p>
+<ul>
+<li><strong>Clankbox:</strong> an exact name appeared in a <a href="https://github.jiahui.cafe/topics/opencode-ai?l=python">GitHub topic listing mirror</a> as an OpenCode container. The repository's current status could not be verified directly. <a href="https://github.com/mbrea-c/clankbox.nvim">clankbox.nvim</a> is an MCP host for Neovim, a close overlap in audience. Drop it from the shortlist if discoverability around MCP matters.</li>
+<li><strong>Kerplunk:</strong> no exact-name renderer or video editor found in the search. An older core npm package and plugins exist under <a href="https://www.npmjs.com/~brianshaler">Brian Shaler's npm account</a>. Other prominent uses include <a href="https://www.kerplunkstudios.com/uploads/b/b9aeba10-b5ec-11eb-9db6-47659b6a3d6e/1621065716221987_NTQ1Mj.pdf">Kerplunk! Studios and Productions</a> and <a href="https://service.mattel.com/instruction_sheets/HWX41-Eng.pdf">Mattel's game</a>. Keep on the shortlist pending proper trademark, domain, handle, and storefront checks.</li>
+</ul>
+
+<h2 id="distribution">Steam versus direct distribution</h2>
+<ul>
+<li><strong>Steam:</strong> a plausible audience for game artists and worldbuilders, with a store page, reviews, wishlists, launch visibility, and installation and updates. It accepts some non-game software in categories including Animation &amp; Modeling and Audio/Video Production. A compelling video and an outreach plan still matter. Steam Direct charges US$100 per product, recoupable after US$1,000 in adjusted gross revenue. Build and store review add work. Ask Valve how to disclose optional external MCP and agent use before release. <a href="https://partner.steamgames.com/steamdirect">Steam Direct</a> ? <a href="https://partner.steamgames.com/doc/marketing/visibility">Visibility</a> ? <a href="https://partner.steamgames.com/doc/gettingstarted/contentsurvey">Content survey</a></li>
+<li><strong>Direct site:</strong> keep control of positioning and downloads, and reach teachers or architects without a Steam account. Hosting is inexpensive at small scale. Discovery, download delivery, updating, and support are ours to arrange. Using both channels remains an option.</li>
+<li><strong>macOS:</strong> Steam can distribute a macOS build under the same listing as Windows and Linux. New Mac builds need 64-bit binaries and Apple notarization. Apple Developer Program membership is US$99/year at the published US rate, with no separate notarization fee per build. Apple provides deprecated OpenGL on Apple silicon. Try a native arm64 build with the existing SDL3/OpenGL renderer and verify context creation, floating-point multipass rendering, and MP4 export before promising support. <a href="https://partner.steamgames.com/doc/store/application/platforms">Steamworks platforms</a> ? <a href="https://developer.apple.com/help/account/membership/program-enrollment/">Apple enrollment</a> ? <a href="https://developer.apple.com/developer-id/">Signing and notarization</a> ? <a href="https://developer.apple.com/documentation/Apple-Silicon/porting-your-macos-apps-to-apple-silicon">Apple silicon porting</a></li>
+</ul>
+
+<h2 id="licensing">Open source and shader assets</h2>
+<p>Opening the engine source and charging for a convenient packaged release are separate decisions. An open-source engine license does not grant rights to third-party assets. Verify each shader on its original page and separately verify its textures, code fragments and other dependencies. Attribution and ShareAlike do not remove the NonCommercial restriction. A free download does not settle whether a particular use or distribution is commercial. An app released under a NonCommercial license would be source-available rather than open source under the OSI definition.</p>
+<p>Preferred approach: choose an appropriate open-source license for code we can license, ship original ToyFix looks or assets explicitly cleared for commercial reuse, and keep legacy loading separate. Keep a per-asset record of source, author, license, attribution, changes and written permissions. Clear the assets for their intended distribution and consider the rights users need for exported client work. <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/legalcode.en">CC legal code</a> ? <a href="https://opensource.org/osd">Open Source Definition</a></p>
+
+<h2 id="price">License offer and price hypothesis</h2>
+<p>Preferred model: buy once and get all future ToyFix updates that are released. Keep one edition and avoid a subscription. This is an update entitlement, with no promise about a release schedule or perpetual compatibility with every OS. Total Commander has a long record of free updates for registered owners, with its official wording qualifying that policy as ?until further notice.? Let users supply their own access for optional paid AI services to avoid a recurring inference obligation. <a href="https://name2.ghisler.com/efaqorder.htm">Total Commander FAQ</a></p>
+<p>Price hypothesis for a polished roadmap release: <strong>?9.99 launch, ?14.99 regular</strong>, with the same update entitlement for launch buyers. Comparable US Steam list prices observed were $6.99 for Dystopika and $14.99 for Tiny Glade. This is a positioning hypothesis, with customer reaction and support costs still to test. AI may reduce some implementation costs. It does not set willingness to pay or remove future maintenance costs. <a href="https://store.steampowered.com/bundle/61473/Dystopika_Outside_The_Blocks">Dystopika pricing reference</a> ? <a href="https://store.steampowered.com/app/2198150/Tiny_Glade/">Tiny Glade</a></p>
+
+<h2 id="payments">Direct hosting and payments</h2>
+<table>
+<thead><tr><th scope="col">Component</th><th scope="col">Ballpark and responsibilities</th></tr></thead>
+<tbody>
+<tr><td>Domain and static site</td><td>Budget about ?5?20/year for a typical .de or .com. Cloudflare Pages free can host the site and docs. The single-file limit is 25 MiB. <a href="https://www.inwx.de/en/domain/pricelist">INWX</a> ? <a href="https://developers.cloudflare.com/pages/platform/limits/">Pages limits</a></td></tr>
+<tr><td>Installers</td><td>Cloudflare R2 Standard includes 10 GB-month of storage, free internet egress, and a free request allowance. Three 200 MB installers and 10,000 downloads a month would typically fit. Storage above the allowance is US$0.015 per GB-month, with request charges beyond their allowances. Paid builds also need a delivery decision, such as authorized download links. <a href="https://developers.cloudflare.com/r2/pricing/">R2 pricing</a></td></tr>
+<tr><td>Paddle</td><td>Software merchant of record. Paddle sells to the buyer, handles checkout, customer VAT and sales tax, and handles payment disputes. Advertised base rate is 5% + US$0.50 per checkout with no monthly fee. Ask for a quote if pricing is near or below US$10. Individuals and sole traders can onboard, subject to identity verification and domain review. We still deliver and support the product. <a href="https://www.paddle.com/pricing">Pricing</a> ? <a href="https://www.paddle.com/help/start/account-verification/what-is-account-verification">Verification</a> ? <a href="https://www.paddle.com/help/sell/tax/how-paddle-handles-vat-on-your-behalf">VAT model</a></td></tr>
+<tr><td>PayPal Checkout</td><td>Payment processor. We are the seller and handle applicable customer tax, receipts, refunds, and delivery. German standard domestic Checkout rate used here: 2.99% + ?0.39. <a href="https://www.paypal.com/de/business/fees">PayPal Germany</a></td></tr>
+<tr><td>Stripe Payments</td><td>Standard processing also makes us the seller. German rates checked: 1.5% + ?0.25 for standard EEA cards and 3.15% + ?0.25 for international cards before currency conversion. <a href="https://stripe.com/en-de/pricing">Stripe Germany</a></td></tr>
+</tbody>
+</table>
+<p>At ?9.99 including 19% German VAT, the tax-exclusive amount is ?8.39. The approximate proceeds before business costs and income tax are ?7.39 through Paddle if its fee is about ?1, or ?7.70 through PayPal after about ?0.69 in fees. A qualifying direct German sale exempt under the small-business rules would leave about ?9.30 through PayPal at the same sticker price. These are illustrative, and the Paddle quote, transaction currency, buyer location, and VAT treatment can change the result. Paddle is a reasonable starting candidate for international sales. PayPal or Stripe warrants comparison for a Germany-first launch.</p>
+
+<h2 id="germany">Germany: registration, taxes, and employment</h2>
+<h3>Business form and tax</h3>
+<ul>
+<li>Paddle does not require a GmbH or UG. If ToyFix is classified as a trade, a <em>Gewerbeanmeldung</em> can generally be made in your own name as an <em>Einzelunternehmer</em>. Check the classification with a <em>Gewerbeamt</em> or tax adviser. The federal startup portal discusses a distinction between direct software sales and sales through an independent reseller, and its answers are general guidance. The <a href="https://www.existenzgruendungsportal.de/Navigation/DE/Service/Impressum/impressum">portal's official imprint</a> identifies the federal ministry as editorially responsible. <a href="https://www.existenzgruendungsportal.de/Redaktion/DE/BMWK-Infopool/Antworten/Gruendungsplanung/Freie-Berufe/gemischte-Taetig/Software-entwickeln-und-vertreiben-freiberufliche-Taetigkeiten">Software sales guidance</a></li>
+<li>With Paddle, VAT on its consumer sale is separate from the developer's transaction with Paddle. Paddle provides a reverse invoice and describes cross-border B2B reverse charge. Confirm German reporting for the actual Paddle entity and contract. <a href="https://www.paddle.com/help/manage/get-paid/should-i-charge-paddle-vattax-for-payouts">Paddle payout VAT</a> ? <a href="https://www.paddle.com/help/manage/get-paid/what-statements-will-i-receive">Payout statements</a></li>
+<li>Direct sales require considering German VAT, the domestic <em>Kleinunternehmer</em> exemption, and cross-border customer VAT separately. The ?10,000 EU cross-border threshold under certain conditions is a different rule from the German exemption. Destination-country VAT and One Stop Shop reporting can apply. <a href="https://www.gesetze-im-internet.de/ustg_1980/__12.html">VAT rate</a> ? <a href="https://www.gesetze-im-internet.de/ustg_1980/__19.html">Small-business exemption</a> ? <a href="https://online.portal.bzst.de/SharedDocs/Leistungsbeschreibung/DE/besteuerungsverfahren_one-stop-shop_fuer_EU_unternehmen.html">Federal tax office OSS guidance</a></li>
+<li>Income tax generally applies to annual profit after deductible business expenses, alongside other taxable income such as salary. If the activity is a trade, individual proprietors have a ?24,500 trade-income allowance for <em>Gewerbesteuer</em>; a credit may offset some or all trade tax against income tax. <a href="https://www.existenzgruendungsportal.de/SharedDocs/Expertenforum_Unterseiten/Rechtsformen/Einzelunternehmen/inhalt">Sole proprietorship guidance</a> ? <a href="https://www.gesetze-im-internet.de/gewstg/__11.html">Trade tax allowance</a> ? <a href="https://www.gesetze-im-internet.de/estg/__35.html">Tax credit</a></li>
+</ul>
+<h3>Day job and public health insurance</h3>
+<ul>
+<li>An employee can generally register a side trade. Check the <em>Nebent?tigkeit</em> terms for notice or approval and check for competition or interference with the day job. Keep the project on personal time, equipment and accounts, and leave employer code and confidential material out. Under ?69b UrhG, the employer generally has the economic rights to software created in the course of assigned duties or under its instructions unless agreed otherwise. Clarify any overlap in writing before selling or releasing source. <a href="https://www.ihk.de/koeln/hauptnavigation/gruendung-finanzierung-nachfolge/gruenden-im-nebenerwerb-5114718">IHK side-business guidance</a> ? <a href="https://www.gesetze-im-internet.de/urhg/__69b.html">?69b UrhG</a></li>
+<li>German public health insurance is statutory health insurance, or <em>gesetzliche Krankenversicherung</em> (GKV). An employee above the compulsory insurance threshold who stays publicly insured is typically a voluntary GKV member. In 2026 the standard <em>Jahresarbeitsentgeltgrenze</em> was ?77,400/year and the GKV contribution ceiling (<em>Beitragsbemessungsgrenze</em>) was ?69,750/year. If salary already fills the contribution ceiling and employment remains the main activity, side-business profit generally won't increase GKV contributions. Notify the <em>Krankenkasse</em> and ask it to confirm the classification and contribution treatment. Income tax is separate. <a href="https://www.bundesgesundheitsministerium.de/gesetzlich-versicherte">GKV membership</a> ? <a href="https://www.bundesgesundheitsministerium.de/beitraege">Contribution rules</a></li>
+</ul>
+
+<h2 id="decisions">Open decisions</h2>
+<ol>
+<li>Validate the first demo and its audience. Use short clips and early feedback to test the launch-price hypothesis.</li>
+<li>Decide between direct distribution, Steam, or both. Confirm Steam eligibility and AI disclosure and verify native Mac support before offering it.</li>
+<li>Settle the engine license, audit the bundled assets, and clear the final name before publishing.</li>
+<li>Compare an actual Paddle quote with a direct provider. Confirm trade registration, tax treatment, employment terms, and insurance classification before taking payments.</li>
+</ol>
+</main>
+</body>
+</html>

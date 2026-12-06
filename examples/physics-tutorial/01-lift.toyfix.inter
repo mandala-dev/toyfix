@@ -1,0 +1,13 @@
+version: 1
+physics_engine: bullet3
+physics:
+  Floor:
+    body: static
+    box: 6 0.30 5
+  Lift:
+    body: kinematic
+    box: 2 0.25 1.55
+  Crate:
+    body: dynamic
+    box: 0.62 0.62 0.62
+    push: 1.6 0 -0.5

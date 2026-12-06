@@ -1,0 +1,21 @@
+Air Hockey
+
+F5 enters Interactive mode. Press Space to serve.
+Use the arrow keys to move the cyan paddle on your half.
+Up moves toward the center. Down moves toward your goal.
+Bank shots off the sides and aim for the pink goal.
+First to three wins. Press Space to play another match.
+
+P pauses. F8 steps physics while paused, including the
+serve countdown. Esc returns to editing.
+
+The scene sidecar defines the entire match. Inputs name
+keys, state holds the two scores and match phase, and
+rules connect events to actions. For example, the puck
+entering the pink goal increments your score and resets
+the puck. A timer launches the next serve. If the puck
+leaves the table it resets and the match serves again
+without awarding a point.
+
+Try editing the puck launch velocity or the CPU paddle
+speed in air-hockey.toyfix.inter.

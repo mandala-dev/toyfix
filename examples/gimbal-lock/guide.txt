@@ -1,0 +1,31 @@
+Gimbal lock bench
+
+F5 starts the bench. T tests the axes, L locks them, and U runs the recovery script. With the mouse, click the gold pointer to test, the green ring to lock, or the blue ring to recover. Let each motion finish before starting the next.
+
+1. Press T. Follow the gold arrowhead AND its side fin. The outer blue ring turns about Z while the inner red ring turns about its own X. Both turn +45 degrees and return. Their axes point in different directions, so the pointer moves. The square tabs let you see a ring turn about its own axis.
+
+2. Press L. The middle green ring turns +90 degrees about Y. Now the blue and red hoops lie in parallel planes and their axes point along the same line, in opposite directions. Press T again. The blue tab travels, but the gold arrow and fin stay still. The two equal turns cancel all the way through the stroke. Either control alone can still turn the payload; together the three controls now span only two independent instantaneous rotations.
+
+3. Press U. Scheme first turns blue and red together to re-index the rings without turning the pointer. When that clip finishes, Scheme drives green back to zero. This deliberately moves the payload and separates the axes. A final pair of clips returns blue and red home. Press T again: the pointer moves as it did at the start.
+
+P pauses. F8 advances one simulation step while paused. In F10, enter phase to see ready, locking, locked, probing or recovering. Use (inspect 'Tip) and (inspect 'Fin) to read two points fixed to the pointer in world coordinates. You can run the same controls with (emit 'signal 'lock), (emit 'signal 'probe) and (emit 'signal 'recover). F7 restarts the bench.
+
+The node hierarchy supplies the three physical hinges. The animation file contains their angular strokes in degrees. The Scheme file decides when to play them and chains the recovery using clip-completion events. No physics bodies are needed.
+
+Camera experiment
+Press V to look through Tracking_Camera on the inner red ring. Its lens looks along the gold pointer. The orange beacon starts centered against a fixed grid. The lens clips away the nearby hoops so you can see the shot. V returns to the outside view.
+
+From the home pose, press G (or click the beacon). The beacon travels in an arc about world X. The red hinge turns through the same 14 degrees and back. The grid slides behind the beacon while the beacon stays centered.
+
+Wait for the pass to finish, press L, then try G again. The shot starts centered, but now the beacon slips away from center in two directions. At lock, the red hinge pans sideways instead of following the beacon along its arc. The green hinge rolls about the sightline. None of the three hinges can start the required tilt from this pose. The script deliberately repeats the same camera command so you can see the tracking error.
+
+Press U, let the rig return home, then G to repeat the successful shot. You can also run the pass from the console with (emit 'signal 'track).
+
+Double take: same ending, spoiled shot
+From home, press D or click the gray grid. The bench plays two six-second takes. Watch once from outside. During setup the green ring tips to 88 degrees and the rig lines up at one end of the grid. Watch the square tabs as the orange beacon crosses the middle: blue and red each sweep about 152 degrees while the beacon moves only 16 degrees. Their large rotations almost cancel. The rig stays at least two degrees away from lock throughout.
+
+Press V and replay D through the lens. During the first crossing the beacon stays centered and the grid glides past. On the second crossing the blue hinge starts its sweep 0.30 seconds late. The red hinge is already turning fast: the camera whips away, loses the beacon, then catches it again at the same end framing. Both takes return home. The delay is authored into the outer hinge clip to model a late motor; there is no physics or random camera shake.
+
+What the shot asks for matters. Here the camera must keep a chosen roll as well as aim at the beacon. Near the midpoint that particular shot asks the two nearly aligned hinges to turn about 28 degrees per degree of subject travel. Allowing a different roll would give a camera operator another way to frame it.
+
+P pauses either take; F8 steps while paused. In F10, enter phase to distinguish clean-take and late-take. The console trigger is (emit 'signal 'double-take).

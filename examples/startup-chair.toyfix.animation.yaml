@@ -1,0 +1,33 @@
+version: 1
+clips:
+  button_press:
+    easing: smooth
+    from_current: true
+    0:
+      translate: [0, 0, 0]
+    280:
+      translate: [0, 0, -0.045]
+  button_release:
+    easing: smooth
+    from_current: true
+    0:
+      translate: [0, 0, -0.045]
+    720:
+      translate: [0, 0, 0]
+material_clips:
+  Patina:
+    material: "Workbench Finish"
+    0:
+      baseColor: [0.66, 0.38, 0.20]
+    41:
+      baseColor: [0.55, 0.28, 0.16]
+    81:
+      baseColor: [0.26, 0.47, 0.41]
+    119:
+      baseColor: [0.66, 0.38, 0.20]
+nodes:
+  "Zombie":
+    1:
+      translate: [0, 0, 0]
+    120:
+      translate: [0, 0, 1.1]

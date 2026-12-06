@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Development Roadmap</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 3rem auto; padding: 0 1.25rem 3rem; max-width: 50rem; background: #14171d; color: #dee5ed; font: 1rem/1.6 system-ui, sans-serif; }
+h1, h2, h3 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; }
+a { color: #92e2ed; }
+li + li { margin-top: .4rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>ToyFix Development Roadmap</h1>
+<p><strong>Target:</strong> Start with an empty scene, assemble an idea from a small gallery of editable objects, and turn it into a short video. The primary workflow runs inside ToyFix. Keyboard controls and AI agents share scene operations where both expose them. Mesh shape adjustments start as MCP operations, with immediate feedback in the viewport.</p>
+
+<h2>Three workflows to design for</h2>
+<ul>
+<li><strong>Architect:</strong> Assemble a Bauhaus building study from volumes, window bands, columns, and stairs. Change the proportions and finishes, then record a short exterior approach. Other architectural styles should work through the same parts and controls.</li>
+<li><strong>Game artist:</strong> Block out a creature from a rigid body and jointed parts, or dress a cyberpunk alley or medieval street. Try a silhouette, palette, or atmosphere and make a short reveal for review.</li>
+<li><strong>Teacher:</strong> Present a classroom explainer live, such as showing how a lever works. Start at a clear viewpoint with labeled parts, pause to ask a question, then advance to the moment when the lever moves. Video export remains useful for sharing the lesson afterward.</li>
+</ul>
+
+<h2>Additional use cases</h2>
+<p>These workflows exercise the same gallery, camera, and timeline.</p>
+<ul>
+<li><strong>Exhibit designer:</strong> Make a museum walkthrough to check sightlines, display placement, and where visitors pause. Reuse display fixtures and adjust room dimensions.</li>
+<li><strong>Product designer:</strong> Make a tabletop reveal, compare finishes, and show how parts fit together. Use material changes, rigid groups, and close-up framing.</li>
+<li><strong>Technical trainer:</strong> Make a short exploded view showing how to replace a filter or assemble a hinge. Use precise part motion, labels, and timed steps.</li>
+<li><strong>Indie filmmaker:</strong> Mock up a shot with stand-ins to test blocking, camera height, and the timing of a reveal.</li>
+<li><strong>Event planner:</strong> Make a fly-through of a stage, entrance, and seating layout. Repeat gallery objects and adjust their spacing through MCP.</li>
+<li><strong>Landscape designer:</strong> Show a courtyard before and after adding paths, planters, and screening. Reuse planting masses and keep the camera framing consistent between views.</li>
+<li><strong>Science communicator:</strong> Show how a satellite unfolds or how an eclipse happens. Use nested pivots, simple motion, and visual emphasis to make the sequence readable.</li>
+</ul>
+<p>Prioritize the exploded view and filmmaker's shot mockup as follow-up demos. They test whether ToyFix can explain a mechanism clearly and get from an empty scene to a useful shot quickly.</p>
+
+<h2>Product rules</h2>
+<ul>
+<li>Keep one workspace and one set of interaction rules. The layout, shortcuts, timeline, tool set, and catalog organization are fixed. Exclude workspace profiles, remapping, UI themes, user scripts, plug-ins, and shader code editors. Retire the experimental overlay font cycling as the fixed interface is adopted.</li>
+<li>Editing the content is the point: proportions, transforms, materials, camera, and animation are scene properties. Each exposed property has a clear purpose, a useful default, and a bounded set of options.</li>
+<li>Follow the Go-inspired rule of one clear workflow per task. A keyboard operation and its MCP counterpart are two ways to invoke the same edit. Architectural studies, game concepts, and lessons use the same objects, camera, and timeline.</li>
+<li>Keep Blender ingress available through the existing Blender-to-ToyFix exporter. Keep old scenes and shader assignments loadable as a compatibility path. New projects, the gallery, documentation, and bundled examples should lead with ToyFix-native content.</li>
+<li>Keep the existing portability target and explicit saves. Agents edit the running scene through MCP. They do not generate application code or replace the file behind the window.</li>
+</ul>
+
+<h2>1. Build the native scene workflow</h2>
+<p>Add a New Scene command with one empty-scene default, a playable preview camera, and a short editable timeline. Add native primitives and empty parent nodes, naming, grouping, and duplication. Reuse the existing selection, rigid hierarchy, transforms, save, and undo behavior. Back the keyboard workflow and MCP with the same operations.</p>
+<p><strong>Done when:</strong> a user can start an empty project, place and edit a few objects, set a camera view, save, reopen, and export an MP4 on a machine without Blender. The same scene can be assembled through MCP and inspected live.</p>
+
+<h2>2. Ship a small, fast mesh gallery</h2>
+<p>Start with a shared Foundation set and a few entries per use case. Examples include a wall, window band, stair, and column for architecture; a jointed body, signage panel, and arch for game concepts; and a lever, pivot, and weight for lessons. Give entries stable IDs, simple tags, useful pivots and dimensions, and bundled thumbnail images. Provide one keyboard-friendly browser with search and a consistent Insert action.</p>
+<p>Make placed meshes adjustable through typed geometry parameters such as dimensions, span, step count, and limb length. In the first release, browse and place meshes in the app and adjust their geometry through MCP. Standard move, rotate, and scale remain available by keyboard. Keep the base asset intact and save geometry adjustments on the placed instance. Expose MCP operations to search the same gallery, inspect parameter names and ranges, place an entry, and adjust an existing instance. Return the created node's identity so an agent can follow up. Apply multi-part edits as one undoable operation where they form one user action.</p>
+<p><strong>Done when:</strong> a user can browse and insert pieces quickly, and an agent can build a small facade, pose a creature blockout, or set up a lever without importing meshes or writing scripts. Saving and reopening preserves the chosen assets and parameters. Missing or obsolete asset IDs produce a clear report.</p>
+
+<h2>3. Replace shader demos with original visual looks</h2>
+<p>New materials start with the built-in Phong shader. Users can assign a different shader to a material.</p><p>Build a small set of ToyFix materials and effects around visual concepts such as matte concrete, painted metal, emissive signage, animated displays, stylized fog, and illustration. Implement them independently in ToyFix's renderer. Document influences and keep authorship and licensing records for bundled code, textures, and meshes. Stop shipping third-party shader collections as part of the core experience. Keep legacy compatibility separate and retain attributions wherever older assets are distributed.</p>
+<p>Expose a few named controls per look, such as tint, glow strength, or scan speed. Users and agents select looks by name and edit documented parameters. Multipass rendering can remain behind a look when the effect needs it.</p>
+<p><strong>Done when:</strong> the same native scene can switch between a clean architectural study, a stylized illustration, and a neon night look using bundled assets and controls. The preview and exported video agree.</p>
+
+<h2>4. Finish the shot and validate the three workflows</h2>
+<p>Use one main timeline for multiple scene cameras and their cuts. Capture the current viewpoint as a scene camera, keyframe its pose, and cut between cameras at specific frames. Add rigid object keyframes and a simple label object where the classroom example needs motion or explanation. Provide a single in-app export action backed by the existing video pipeline. Give agents the same operations for making a camera move, adjusting its timing, and exporting.</p>
+<p>Ship three runnable example scenes: a Bauhaus approach, a game-art reveal, and a live lever lesson. Have people from each audience try the workflows from an empty scene. Measure time to a useful preview and a first successful export or live presentation. Record where they need help and fix recurring friction before expanding the feature set.</p>
+<p><strong>Done when:</strong> each example can be made from scratch inside ToyFix and saved without Blender or external shader code. The architectural and game-art examples export to video, and the classroom example can be presented live. A user can revise the shot by hand or through an agent and undo the resulting scene edits.</p>
+
+<h3>Presentation mode</h3>
+<p>Present the same scene full-screen with the editing interface hidden. Put named cues on the existing timeline and use simple next, previous, play, and pause controls. A cue jumps to its saved frame and holds there until the presenter advances or plays the sequence. The first version needs those controls, the existing camera framing, and any scene labels the author adds.</p>
+<p><strong>Done when:</strong> a teacher can open the lever lesson, step from the setup to the demonstration, pause for discussion, and replay the motion without leaving full-screen presentation. The cues are saved with the scene and use the same timeline as video export.</p>
+
+<h2>5. Explore optional export back to Blender</h2>
+<p>Keep this separate from the existing Blender-to-ToyFix exporter. First prototype a one-way transfer of meshes, UVs, hierarchy, transforms, animation, camera, and simple material values. For ToyFix-specific looks, investigate baking compatible static textures or image sequences. Screen-space effects and temporal feedback may need a rendered pass or a simplified material. Report unsupported effects explicitly in the export result.</p>
+<p><strong>Decision gate:</strong> ship reverse export only if it solves a demonstrated handoff need and the fallback appearance is useful in Blender. Native scene creation and video export proceed independently.</p>
+
+<h2>Recommended first release slice</h2>
+<p>Build the Bauhaus shot first. It exercises the empty scene, geometry gallery, adjustable dimensions, camera framing, and video output with few asset types. Follow it with the cyberpunk alley to prove the original visual effect system, then the classroom lever to prove that a teacher can cue motion, pause for discussion, and replay a step live. Use the creature and medieval examples to test whether the same gallery model extends cleanly.</p>
+</main>
+</body>
+</html>

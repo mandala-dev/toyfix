@@ -1,0 +1,68 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Physics Tutorial — Lesson 1</title>
+<style>
+:root { color-scheme: dark; }
+body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.2rem 3rem; background: #14171d; color: #dee5ed; font: 1rem/1.65 system-ui, sans-serif; }
+h1, h2, h3 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #343d47; padding-bottom: .3rem; }
+a, code, kbd { color: #92e2ed; }
+pre { padding: .9rem; background: #1c222b; overflow-x: auto; }
+li { margin: .45rem 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Lesson 1. A crate on a lift</h1>
+<p>The blue platform goes up because we gave it keyframes. The orange crate goes up because it is sitting on the platform. This lesson sets up both motions in the same scene so you can see where each pose comes from.</p>
+
+<p>Press <kbd>F4</kbd> in ToyFix to view the lesson prompts over the scene. Press it again to get back to the controls.</p>
+
+<h2>1. Watch the authored animation</h2>
+<ol>
+<li>Open <code>examples/physics-tutorial/01-lift.toyfix</code> with <kbd>Ctrl</kbd>+<kbd>O</kbd>.</li>
+<li>In Edit mode, move the playhead from frame 25 to frame 73. The blue lift rises two scene units. The crate stays at its starting height. At this point ToyFix is evaluating the keyframes you see in the editor.</li>
+<li>Select the lift to see its pose keys. Frame 25 has a Y offset of zero and frame 73 has a Y offset of two. The keys before and after that stretch keep the lift stationary.</li>
+</ol>
+
+<h2>2. Turn on contact</h2>
+<ol>
+<li>Press <kbd>Ctrl</kbd>+<kbd>Home</kbd> to return to frame 1. Press <kbd>F5</kbd> to start Interactive mode. The crate settles against the lift.</li>
+<li>Press <kbd>Space</kbd> to play. Watch the crate rise with the lift. It has no transform keys. Its shape is being pushed up by the lift's collision shape.</li>
+<li>Try pressing <kbd>Space</kbd> again while it is rising. The lift stops at that point in its track. The crate can still settle or respond to a click because physics is still running. Press <kbd>Space</kbd> to resume.</li>
+<li>At the top, click the orange crate to kick it sideways. The lift stays at its keyed height. Press <kbd>Esc</kbd> to discard the run and return to the editor.</li>
+</ol>
+<p>This scene uses Bullet3. If your global <code>ToyFix.cfg</code> overrides <code>physics_engine</code>, set it to <code>bullet3</code> or remove the override and restart ToyFix.</p>
+
+<h2>3. See what crosses the interface</h2>
+<p>Open <a href="01-lift.toyfix.inter">01-lift.toyfix.inter</a> in a text editor. The names match the scene nodes. Each <code>box</code> gives the collider's full X, Y, and Z size. The visible mesh and the collision box happen to have the same dimensions in this lesson. You can bevel the visible mesh later and keep the collision box simple.</p>
+<pre><code>physics:
+  Floor:
+    body: static
+    box: 6 0.30 5
+  Lift:
+    body: kinematic
+    box: 2 0.25 1.55
+  Crate:
+    body: dynamic
+    box: 0.62 0.62 0.62</code></pre>
+<p><strong>The floor is static.</strong> ToyFix gives Bullet its starting pose. It stays there.</p>
+<p><strong>The lift is kinematic.</strong> On each physics step during playback, ToyFix samples the lift's pose from <a href="01-lift.toyfix.animation.yaml">the animation sidecar</a> and sends it to Bullet. Bullet uses the change in position to work out how the platform pushes the crate. The crate's weight cannot change the lift's route.</p>
+<p><strong>The crate is dynamic.</strong> ToyFix gives Bullet its starting pose and any impulse from a click. Bullet advances the crate and solves its contacts. ToyFix reads the new crate pose and draws the original orange mesh there.</p>
+<pre><code>Lift keys → lift pose → Bullet contact solver → crate pose
+                 ↓                                  ↓
+              draw lift                          draw crate</code></pre>
+
+<h2>4. Try a change</h2>
+<p>Make a copy of the scene and its two sidecars. Change the frame-73 and frame-120 Y offsets from 2 to 1, reopen the copy, and repeat the run. The lift should stop one unit higher than its starting point. The crate should ride it to that new height without editing a crate key.</p>
+<p>For a second check, nudge the crate off the platform and play again from a fresh run to see how its motion changes. The platform should reach the same height regardless of where the crate lands.</p>
+
+<h2>Current boundaries</h2>
+<p>The first implementation uses Bullet3 and a root-level rigid mesh with unscaled, continuous transform keys. The lift preview and its collider share the same sampled pose. Export can already render the lift from those keys. The crate's Interactive motion will need a rigid-body bake before it can appear in a movie.</p>
+<p>Next lesson <a href="02-handoff/02-handoff.html">Nudge a moving crate</a>.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,19 @@
+version: 1
+physics_engine: bullet3
+physics:
+  Landing:
+    body: static
+    box: 8 0.4 9
+    friction: 0.66
+  Launch_Platform:
+    body: static
+    box: 3.5 0.3 1.8
+    friction: 0.66
+  Pillar_1:
+    body: static
+    box: 0.28 2.4 0.32
+    friction: 0.66
+  Pillar_2:
+    body: static
+    box: 0.28 2.4 0.32
+    friction: 0.66

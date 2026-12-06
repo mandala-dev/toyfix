@@ -1,0 +1,42 @@
+setup:
+  - channel: [Screen, TestCard, Signal, Static]
+
+rules:
+  - when: [pressed, Channel_Up]
+    do:
+      - emit: [signal, up-press]
+  - when: [key-down, Up]
+    do:
+      - emit: [signal, up-press]
+  - when: [signal, up-press]
+    do:
+      - cycle-channel: [Screen, 1]
+      - play-clip: [Channel_Up, button_press]
+  - when: [released, Channel_Up]
+    do:
+      - emit: [signal, up-release]
+  - when: [key-up, Up]
+    do:
+      - emit: [signal, up-release]
+  - when: [signal, up-release]
+    do:
+      - play-clip: [Channel_Up, button_release]
+  - when: [pressed, Channel_Down]
+    do:
+      - emit: [signal, down-press]
+  - when: [key-down, Down]
+    do:
+      - emit: [signal, down-press]
+  - when: [signal, down-press]
+    do:
+      - cycle-channel: [Screen, -1]
+      - play-clip: [Channel_Down, button_press]
+  - when: [released, Channel_Down]
+    do:
+      - emit: [signal, down-release]
+  - when: [key-up, Down]
+    do:
+      - emit: [signal, down-release]
+  - when: [signal, down-release]
+    do:
+      - play-clip: [Channel_Down, button_release]

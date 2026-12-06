@@ -1,0 +1,4 @@
+TOYFIX_MATERIALS 1
+material "Ochre" "../materials/ochre.mat"
+material "Slate" "../materials/slate.mat"
+material "Scanlines" "../materials/scanlines.mat"

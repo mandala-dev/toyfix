@@ -1,0 +1,45 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Physics Tutorial — Lesson 6</title>
+<style>
+:root { color-scheme: dark; }
+body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.2rem 3rem; background: #14171d; color: #dee5ed; font: 1rem/1.65 system-ui, sans-serif; }
+h1, h2 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #343d47; padding-bottom: .3rem; }
+a, code, kbd { color: #92e2ed; }
+li { margin: .45rem 0; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="../05-material-take/05-material-take.html">Lesson 5. Record a material response</a></p>
+<h1>Lesson 6. The Inspection Gate</h1>
+<p>A crate slides under a checkpoint. Its arrival triggers an inspection and starts a timer. This lesson follows one physics event from the crate entering the sensor to the HUD clearing it.</p>
+
+<h2>1. Watch a complete inspection</h2>
+<ol>
+<li>Open <code>06-inspection-gate.toyfix</code> in ToyFix. <kbd>F4</kbd> opens the same steps in the viewport. Close the notes and leave the movie playhead at frame 1.</li>
+<li>Press <kbd>F5</kbd>. Gravity slides the orange crate down the chute. The HUD starts at <strong>WAITING FOR CRATE</strong>.</li>
+<li>As the leading edge of the crate reaches the cyan frame, the HUD changes to <strong>CRATE DETECTED - SCANNING</strong>. It changes to <strong>CLEARED</strong> 1.6 simulated seconds later.</li>
+</ol>
+
+<h2>2. Catch the step that triggers it</h2>
+<ol>
+<li>Press <kbd>F7</kbd> to restart, then press <kbd>P</kbd> just before the crate reaches the cyan frame. If the HUD already says <strong>CRATE DETECTED</strong>, restart and pause earlier.</li>
+<li>Tap <kbd>F8</kbd> repeatedly. Each press advances one physics step, or 1/60 of a second. Watch for the step that changes the HUD.</li>
+<li>Wait a few seconds while paused. The HUD stays on <strong>CRATE DETECTED - SCANNING</strong> because wall-clock time does not advance the physics timer. Press <kbd>P</kbd> to resume and watch the inspection finish.</li>
+</ol>
+
+<h2>3. Follow the event into the rule</h2>
+<p>The cyan frame shows where the invisible <code>Inspection_Zone</code> is. Bullet3 detects overlap between the zone and the crate and reports the first step of that overlap. The rule <code>when: entered Crate Inspection_Zone</code> names both bodies. The crate passes through the sensor. The rule sets <code>scanned</code> to 1 so another entry cannot start a second inspection in the same run.</p>
+<p><code>after clearance 1600</code> starts a one-shot timer. The <code>when: timer clearance</code> rule changes the HUD when the timer expires. The main timeline remains available for movie editing and can stay at frame 1 throughout the run. Physics controls the crate pose, and the Interactive rules control the inspection state and timer.</p>
+
+<h2>4. Change the inspection delay</h2>
+<p>Press <kbd>Esc</kbd> to leave Interactive mode. Change <code>after clearance 1600</code> to <code>after clearance 4000</code> in the <a href="06-inspection-gate.toyfix.inter">Interactive sidecar</a>. Press <kbd>F5</kbd> again. The crate reaches the sensor as before, and the HUD waits four simulated seconds after detection before showing <strong>CLEARED</strong>.</p>
+<p><a href="../07-loading-bay/07-loading-bay.html">Lesson 7. The Loading Bay</a></p>
+</main>
+</body>
+</html>

@@ -1,0 +1,52 @@
+#pragma once
+
+#include "scene.hpp"
+#include "interactive_physics.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <locale>
+#include <sstream>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+struct InteractiveSpec {
+    struct Channel {
+        std::string target, initial;
+        std::vector<std::pair<std::string, fs::path>> looks;
+    };
+    struct Click {
+        std::string cycle, play, target;
+        int step = 0;
+    };
+
+    struct MaterialDriver {
+        std::string hinge, clip;
+        std::optional<std::array<float, 2>> angles;
+        std::optional<std::array<int, 2>> frames;
+    };
+
+    std::map<std::string, MaterialDriver> materialDrivers;
+    struct Rule { std::string when, condition, actions; };
+    std::map<std::string, std::string> inputs, state;
+    std::vector<std::pair<std::string, Rule>> rules;
+    RecordSet recordNodes;
+    std::map<std::string,std::set<std::string>> playTargets() const;
+    struct Settle {
+        std::string play, aimAt;
+        int blendMs = 0, durationMs = 0;
+        std::optional<int> waitMs;
+    };
+    std::map<std::string, std::string> starts, contacts;
+    std::map<std::string, Settle> settles;
+    std::map<std::string, std::string> lookAt;
+    std::map<std::string, Channel> channels;
+    std::map<std::string, PhysicsCollider> physics;
+    PhysicsEngine physicsEngine = PhysicsEngine::qu3e;
+    std::map<std::string, Click> clicks, releases;
+
+    // The scene sidecar uses a deliberately small YAML schema of block
+    // mappings and plain scalars. Mapping order defines the channel order.
+    static InteractiveSpec load(const fs::path& path, std::map<size_t, fs::path>* lookLines = nullptr);
+};

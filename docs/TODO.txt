@@ -1,0 +1,16 @@
+﻿ToyFix development TODO
+
+Record an Interactive take, then direct the camera in Edit mode
+
+- Record the poses of nodes driven by Interactive actions or physics on one
+  shared timebase. Capture position and orientation, including the keyed motion
+  before a handoff. Extend the same recording workflow to skeletal poses and
+  physics-driven material signals where needed.
+- Bake the recording into a take on the main timeline. Give it an explicit
+  start and end. Save and reopen the take, then seek directly to any frame.
+- Keep cameras editable. Add or move cameras, keyframe their motion, and edit
+  camera cuts over the baked performance. Camera edits reuse the recorded take.
+- Export the same take from the edited cameras with Shift+F12. Check that a
+  frame reached by scrubbing matches the same frame in a rendered movie.
+- Start with the Lesson 2 crate handoff. Record a sideways nudge, then cut
+  from a wide camera to a close camera just before the crate changes direction.

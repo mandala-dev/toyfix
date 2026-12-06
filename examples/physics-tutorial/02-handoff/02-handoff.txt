@@ -1,0 +1,19 @@
+Lesson 2. Nudge a moving crate
+
+F4 or Esc closes these notes.
+
+In Edit mode, scrub from frame 1 to frame 73.
+The crate slides from the blue marker to the green marker.
+
+Return to frame 1 with Ctrl+Home.
+Press F5 to enter Interactive mode.
+Press Space, then click the crate while it is sliding.
+It should veer diagonally toward you while continuing
+along the track. The camera and playhead keep moving.
+
+Press Esc to reset. Start another run, but wait until
+the crate has reached the green marker before clicking.
+The same nudge now sends it sideways. It had already
+stopped, so there is no forward velocity to inherit.
+
+Open 02-handoff.html for the walk-through.

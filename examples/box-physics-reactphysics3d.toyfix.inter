@@ -1,0 +1,42 @@
+version: 1
+physics_engine: reactphysics3d
+physics:
+  Platform:
+    body: static
+    box: 7.5 0.4 5
+    friction: 0.50
+  Blue_Base:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20
+  Gold_Middle:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20
+  Red_Top:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20
+  Ochre_Base:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20
+  Green_Top:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20
+  Violet_Crate:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20
+  Teal_Crate:
+    body: dynamic
+    push: 1.2 0 -4.2
+    box: 0.88 0.72 0.88
+    friction: 0.20

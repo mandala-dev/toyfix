@@ -1,0 +1,102 @@
+version: 1
+physics_engine: bullet3
+record_nodes:
+  Floodgate: true
+  Release_Counterweight: true
+  Inspection_Canister_1: true
+  Inspection_Canister_2: true
+  Inspection_Canister_3: true
+material_drivers:
+  Ocean:
+    hinge: Floodgate
+    angles: -4 -49
+    clip: OceanResponse
+  Caustic:
+    hinge: Floodgate
+    angles: -4 -49
+    clip: CausticResponse
+physics:
+  Service_Floor:
+    body: static
+    box: 8.6 0.42 7.4
+    friction: 0.5
+  Canister_Ramp:
+    body: static
+    box: 1.61 0.18 4.7
+    friction: 0.33
+  Ramp_Guide_Left:
+    body: static
+    box: 0.13 0.31 4.7
+    friction: 0.24
+  Ramp_Guide_Right:
+    body: static
+    box: 0.13 0.31 4.7
+    friction: 0.24
+  Collection_Bin:
+    body: static
+    box: 1.79 0.34 0.18
+    friction: 0.25
+  Floodgate:
+    body: dynamic
+    box: 1.4 1.02 0.2
+    hinge: 1.25 0.52 0
+    density: 0.7
+    friction: 0.35
+    extra_box: 2.55 0.18 0.38 1.24 0.52 0
+    push: 0 0 0
+  Gate_Closed_Stop:
+    body: static
+    box: 0.24 0.16 0.27
+  Weight_Shelf:
+    body: static
+    box: 0.53 0.16 0.76
+    friction: 0.16
+  Release_Counterweight:
+    body: dynamic
+    box: 0.5 0.52 0.53
+    density: 13
+    friction: 0.08
+    layers: 3
+    push: 0 0 1.65
+  Gate_Open_Stop:
+    body: static
+    box: 0.52 0.18 0.46
+    friction: 0.4
+  Weight_Chute_Inner:
+    body: static
+    box: 0.12 1.96 0.74
+    layers: 2
+    friction: 0.11
+  Weight_Chute_Outer:
+    body: static
+    box: 0.12 1.96 0.74
+    layers: 2
+    friction: 0.11
+  Weight_Chute_Rear:
+    body: static
+    box: 1.12 1 0.1
+    layers: 2
+    friction: 0.11
+  Weight_Chute_Front:
+    body: static
+    box: 1.12 1.96 0.1
+    layers: 2
+    friction: 0.11
+  Inspection_Canister_1:
+    body: dynamic
+    sphere: 0.23
+    friction: 0.35
+    restitution: 0.06
+    push: 0 0 0
+  Inspection_Canister_2:
+    body: dynamic
+    sphere: 0.23
+    friction: 0.35
+    restitution: 0.06
+    push: 0 0 0
+  Inspection_Canister_3:
+    body: dynamic
+    sphere: 0.23
+    friction: 0.35
+    restitution: 0.06
+    push: 0 0 0

@@ -1,0 +1,23 @@
+version: 1
+channels:
+  tv:
+    target: CRT Screen
+    initial: static
+    looks:
+      static: looks/tv-noise.shader
+      test_card: crt-test-card.shader
+      signal: crt-signal.shader
+on_click:
+  CRT Channel Up:
+    cycle: tv
+    step: 1
+    play: button_press
+  CRT Channel Down:
+    cycle: tv
+    step: -1
+    play: button_press
+on_release:
+  CRT Channel Up:
+    play: button_release
+  CRT Channel Down:
+    play: button_release

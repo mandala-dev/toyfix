@@ -1,0 +1,81 @@
+# Local builds and generated binaries
+/build/
+/cmake-build-*/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.a
+*.lib
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Local tooling, credentials, and editor metadata
+/.codex/
+/.vscode/
+/.idea/
+/.vs/
+.env
+.env.*
+!.env.example
+Thumbs.db
+.DS_Store
+
+# Temporary files, Blender backups, and rendered output
+*.tmp
+*.log
+*.blend[0-9]*
+*.mp4
+*.webm
+*.mov
+*.mkv
+*.avi
+/shaders/
+/toyfx/
+
+# Machine-local project window and snap settings
+ToyFix.cfg
+
+# Vendored physics cores used by CMake, plus their license notices.
+/third_party/qu3e/*
+!/third_party/qu3e/LICENSE.txt
+!/third_party/qu3e/src/
+
+/third_party/reactphysics3d/*
+!/third_party/reactphysics3d/LICENSE
+!/third_party/reactphysics3d/VERSION
+!/third_party/reactphysics3d/CMakeLists.txt
+!/third_party/reactphysics3d/include/
+!/third_party/reactphysics3d/src/
+
+/third_party/bullet3/*
+!/third_party/bullet3/LICENSE.txt
+!/third_party/bullet3/VERSION
+!/third_party/bullet3/src/
+/third_party/bullet3/src/*
+!/third_party/bullet3/src/btBulletCollisionCommon.h
+!/third_party/bullet3/src/btBulletDynamicsCommon.h
+!/third_party/bullet3/src/LinearMath/
+!/third_party/bullet3/src/BulletCollision/
+!/third_party/bullet3/src/BulletDynamics/
+/third_party/bullet3/src/**/premake4.lua
+
+# Local commit message read by the push-to-git helpers.
+/commit-message.txt
+/update-git.bat

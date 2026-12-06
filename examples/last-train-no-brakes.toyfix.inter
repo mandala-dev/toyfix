@@ -1,0 +1,118 @@
+version: 1
+physics_engine: bullet3
+physics:
+  Tunnel_Floor:
+    body: static
+    box: 6 0.38 10.65
+  Rubber_Slope:
+    body: static
+    box: 1.23 0.2 5.2
+    friction: 0.025
+    restitution: 0.01
+  Rubber_Launch_Bay:
+    body: static
+    box: 1.23 0.2 1.8
+    friction: 0.035
+    restitution: 0.01
+  Rubber_Runout:
+    body: static
+    box: 1.23 0.2 2.24723111
+    friction: 0.05
+    restitution: 0.015
+  Rubber_Slope_Rail_L:
+    body: static
+    box: 0.115 0.3 5.2
+    friction: 0.04
+    restitution: 0.02
+  Rubber_Bay_Rail_L:
+    body: static
+    box: 0.115 0.28 1.8
+    friction: 0.04
+    restitution: 0.02
+  Rubber_Runout_Rail_L:
+    body: static
+    box: 0.115 0.28 2.25723111
+    friction: 0.04
+    restitution: 0.02
+  Rubber_Slope_Rail_R:
+    body: static
+    box: 0.115 0.3 5.2
+    friction: 0.04
+    restitution: 0.02
+  Rubber_Bay_Rail_R:
+    body: static
+    box: 0.115 0.28 1.8
+    friction: 0.04
+    restitution: 0.02
+  Rubber_Runout_Rail_R:
+    body: static
+    box: 0.115 0.28 2.25723111
+    friction: 0.04
+    restitution: 0.02
+  Rubber_Stop:
+    body: static
+    box: 1.49 0.52 0.27
+    friction: 0.1
+    restitution: 0.015
+  Rubber_Trolley:
+    body: dynamic
+    box: 0.78 0.42 1.1
+    friction: 0.025
+    restitution: 1.0
+    push: 0 0 2.4
+  Steel_Slope:
+    body: static
+    box: 1.23 0.2 5.2
+    friction: 0.025
+    restitution: 0.01
+  Steel_Launch_Bay:
+    body: static
+    box: 1.23 0.2 1.8
+    friction: 0.035
+    restitution: 0.01
+  Steel_Runout:
+    body: static
+    box: 1.23 0.2 2.24723111
+    friction: 0.05
+    restitution: 0.015
+  Steel_Slope_Rail_L:
+    body: static
+    box: 0.115 0.3 5.2
+    friction: 0.04
+    restitution: 0.02
+  Steel_Bay_Rail_L:
+    body: static
+    box: 0.115 0.28 1.8
+    friction: 0.04
+    restitution: 0.02
+  Steel_Runout_Rail_L:
+    body: static
+    box: 0.115 0.28 2.25723111
+    friction: 0.04
+    restitution: 0.02
+  Steel_Slope_Rail_R:
+    body: static
+    box: 0.115 0.3 5.2
+    friction: 0.04
+    restitution: 0.02
+  Steel_Bay_Rail_R:
+    body: static
+    box: 0.115 0.28 1.8
+    friction: 0.04
+    restitution: 0.02
+  Steel_Runout_Rail_R:
+    body: static
+    box: 0.115 0.28 2.25723111
+    friction: 0.04
+    restitution: 0.02
+  Steel_Stop:
+    body: static
+    box: 1.49 0.52 0.27
+    friction: 0.1
+    restitution: 0.89
+  Steel_Trolley:
+    body: dynamic
+    box: 0.78 0.42 1.1
+    friction: 0.025
+    restitution: 1.0
+    push: 0 0 2.4

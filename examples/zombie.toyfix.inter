@@ -1,0 +1,39 @@
+version: 1
+physics_engine: bullet3
+look_at:
+  Head: Parcel
+rules:
+  outbound:
+    when: start
+    do: velocity Parcel 1.0 0 0
+  return_left:
+    when: entered Parcel Outlet
+    do: velocity Parcel -1.0 0 0
+  return_right:
+    when: entered Parcel Infeed
+    do: velocity Parcel 1.0 0 0
+  lift_gate:
+    when: entered Parcel Gate_Zone
+    do: play cycle Barrier
+physics:
+  Conveyor:
+    body: static
+    box: 2.88 .0896 .512
+    friction: 0
+  Parcel:
+    body: dynamic
+    box: .1984 .1984 .1984
+    friction: 0
+    restitution: 0
+  Infeed:
+    body: static
+    sensor: true
+    box: .048 .34 .52
+  Outlet:
+    body: static
+    sensor: true
+    box: .048 .34 .52
+  Gate_Zone:
+    body: static
+    sensor: true
+    box: .78 .34 .52

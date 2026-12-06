@@ -1,0 +1,42 @@
+version: 1
+physics_engine: bullet3
+physics:
+  Sorting_Deck:
+    body: static
+    box: 11.1 0.4 4.6
+    friction: 0.35
+  CCD_Capsule:
+    body: dynamic
+    sphere: 0.18
+    friction: 0
+    push: 75 0 0
+    ccd_radius: 0.16
+  CCD_Sorting_Flap:
+    body: static
+    box: 0.08 0.86 1.04
+    friction: 0.1
+  CCD_Receiver:
+    body: static
+    box: 2.08 0.92 1.03
+    friction: 0.35
+  CCD_Delivery_Sensor:
+    body: static
+    box: 0.12 0.44 0.8
+    sensor: true
+  Discrete_Capsule:
+    body: dynamic
+    sphere: 0.18
+    friction: 0
+    push: 75 0 0
+  Discrete_Sorting_Flap:
+    body: static
+    box: 0.08 0.86 1.04
+    friction: 0.1
+  Discrete_Receiver:
+    body: static
+    box: 2.08 0.92 1.03
+    friction: 0.35
+  Discrete_Delivery_Sensor:
+    body: static
+    box: 0.12 0.44 0.8
+    sensor: true

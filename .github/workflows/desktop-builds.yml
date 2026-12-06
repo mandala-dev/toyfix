@@ -1,0 +1,69 @@
+name: Desktop builds
+on: [workflow_dispatch, push]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          path: toyfix
+      - uses: actions/checkout@v4
+        with:
+          repository: mandala-dev/plague-scheme
+          ref: dbdc62139db9bd820a35db12488a037e7b0895c9
+          path: plague-scheme
+      - if: runner.os == 'Linux'
+        uses: actions/checkout@v4
+        with:
+          repository: libsdl-org/SDL
+          ref: f00dc919ca35b9756316e86c4777392de442f9b2
+          path: SDL
+      - if: runner.os == 'Linux'
+        working-directory: toyfix
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libgles-dev libegl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libdrm-dev libgbm-dev libdecor-0-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dri xvfb ffmpeg
+          cmake --preset clang -DTOYFIX_SDL_SOURCE="$GITHUB_WORKSPACE/SDL" -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF
+          cmake --build --preset clang --target toyfix --parallel 3
+          bash packaging/desktop.sh
+          cd build/release/ToyFix-*-linux-x86_64
+          xvfb-run -a python3 render_video.py ./toyfix examples/startup-chair.toyfix "$RUNNER_TEMP/chair.mp4"
+          ffmpeg -v error -i "$RUNNER_TEMP/chair.mp4" -f null -
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-sdl3 mingw-w64-clang-x86_64-angleproject p7zip
+      - if: runner.os == 'Windows'
+        working-directory: toyfix
+        shell: msys2 {0}
+        run: |
+          cmake --preset clang -DGLES3_LIBRARY="$(cygpath -m /clang64)"/lib/libGLESv2.dll.a -DGLES3_INCLUDE_DIR="$(cygpath -m /clang64)"/include
+          cmake --build --preset clang --target toyfix --parallel 3
+          bash packaging/desktop.sh
+      - if: runner.os == 'Windows'
+        working-directory: toyfix
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
+          Set-Location (Get-Item build/release/ToyFix-*-windows-x86_64).FullName
+          python render_video.py ./toyfix.exe examples/startup-chair.toyfix "$env:RUNNER_TEMP/chair.mp4"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ffmpeg -v error -i "$env:RUNNER_TEMP/chair.mp4" -f null -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: |
+            toyfix/build/release/*.zip
+            toyfix/build/release/*.tar.gz
+          if-no-files-found: error

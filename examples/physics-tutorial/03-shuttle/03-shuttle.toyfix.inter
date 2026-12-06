@@ -1,0 +1,34 @@
+version: 1
+physics_engine: bullet3
+on_start:
+  Crate:
+    play: shuttle
+on_contact:
+  Nudger:
+    target: Crate
+on_settle:
+  Crate:
+    play: shuttle
+    blend_in_ms: 600
+  Nudger:
+    aim_at: Crate
+    duration_ms: 450
+    wait_ms: 200
+physics:
+  Floor:
+    body: static
+    plane: true
+    friction: 0.54
+    restitution: 0.32
+  Crate:
+    body: switchable
+    box: 0.62 0.62 0.62
+    push: 0 0 2.2
+    friction: 0.54
+    restitution: 0.32
+  Nudger:
+    body: dynamic
+    box: 3.35 0.46 0.52
+    push_local: 0 0 5.5
+    friction: 0.36
+    restitution: 0.55

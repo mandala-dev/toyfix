@@ -1,0 +1,54 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Physics Tutorial — Lesson 2</title>
+<style>
+:root { color-scheme: dark; }
+body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.2rem 3rem; background: #14171d; color: #dee5ed; font: 1rem/1.65 system-ui, sans-serif; }
+h1, h2 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #343d47; padding-bottom: .3rem; }
+a, code, kbd { color: #92e2ed; }
+pre { padding: .9rem; background: #1c222b; overflow-x: auto; }
+li { margin: .45rem 0; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="../01-lift.html">Lesson 1. A crate on a lift</a></p>
+<h1>Lesson 2. Nudge a moving crate</h1>
+<p>In Lesson 1, the timeline always moved the lift and physics always moved the crate. This time, the same crate starts out following its keys. A mouse click hands it over to Bullet3. The crate keeps its forward motion when you kick it sideways.</p>
+
+<h2>1. See the intended motion</h2>
+<ol>
+<li>Open <code>examples/physics-tutorial/02-handoff/02-handoff.toyfix</code> in ToyFix. Press <kbd>F4</kbd> to see the project notes, then press it again to return to the scene.</li>
+<li>Scrub from frame 1 to frame 73. The crate moves from the blue mark to the green mark in a straight line. Press <kbd>End</kbd> and notice it stays at the green mark after frame 73.</li>
+</ol>
+
+<h2>2. Nudge it while it moves</h2>
+<ol>
+<li>Return to frame 1 with <kbd>Ctrl</kbd>+<kbd>Home</kbd>. Press <kbd>F5</kbd>, then <kbd>Space</kbd>.</li>
+<li>Click the orange crate when it's about halfway along the track. It should head diagonally toward you. Its original motion carries it along the track while the kick adds motion across it.</li>
+<li>Watch what happens when the playhead reaches the old destination frame. The crate stays where physics left it. The camera keeps moving through its own authored samples.</li>
+</ol>
+
+<h2>3. Compare with a stationary crate</h2>
+<p>Press <kbd>Esc</kbd> to reset, then start another run. Wait until the crate reaches the green mark and stops. Click it there. The kick is the same, but this time there's no forward speed to carry over, so the crate moves sideways. You can also pause with <kbd>Space</kbd> before clicking to hand off a crate held at a point on its track.</p>
+
+<h2>4. Follow one click through the app</h2>
+<ol>
+<li>Before the click, ToyFix sends Bullet a target pose on every fixed step. Bullet uses the change between targets to calculate the crate's velocity.</li>
+<li>At the click, ToyFix makes the body dynamic at its current pose. During playback it carries over the linear and angular velocities from the last physics step. ToyFix then applies the configured kick.</li>
+<li>From that point, Bullet supplies the crate’s pose. ToyFix still advances the scene timeline for the camera and any other authored animation.</li>
+</ol>
+<p>The setting is in <a href="02-handoff.toyfix.inter">the interactive sidecar</a>. The kick is a change in world-space velocity along Z. The X motion comes from the <a href="02-handoff.toyfix.animation.yaml">crate's transform keys</a>.</p>
+<pre><code>Crate:
+  body: switchable
+  box: 0.62 0.62 0.62
+  push: 0 0 2.2</code></pre>
+<p>The handoff lasts for the Interactive run and works with Bullet3. Press <kbd>Esc</kbd> to return to the authored scene. Movie export currently uses the crate’s original keys. Baking the run onto that timeline is a separate lesson.</p>
+<p>Next lesson <a href="../03-shuttle/03-shuttle.html">Return to the loop</a>.</p>
+</main>
+</body>
+</html>

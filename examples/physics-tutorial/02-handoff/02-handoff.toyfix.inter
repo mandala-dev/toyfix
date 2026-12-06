@@ -1,0 +1,14 @@
+version: 1
+physics_engine: bullet3
+physics:
+  Floor:
+    body: static
+    box: 8 0.30 6
+    friction: 0.14
+    restitution: 0
+  Crate:
+    body: switchable
+    box: 0.62 0.62 0.62
+    push: 0 0 2.2
+    friction: 0.14
+    restitution: 0

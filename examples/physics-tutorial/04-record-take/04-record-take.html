@@ -1,0 +1,46 @@
+ï»¿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Physics Tutorial — Lesson 4</title>
+<style>
+:root { color-scheme: dark; }
+body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.2rem 3rem; background: #14171d; color: #dee5ed; font: 1rem/1.65 system-ui, sans-serif; }
+h1, h2 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #343d47; padding-bottom: .3rem; }
+a, code, kbd { color: #92e2ed; }
+li { margin: .45rem 0; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="../03-shuttle/03-shuttle.html">Lesson 3. Return to the loop</a></p>
+<h1>Lesson 4. Record the take, then move the camera</h1>
+<p>Record a performance once and try different shots afterward. The crate and nudger replay the same motion from either camera.</p>
+
+<h2>1. Record the run</h2>
+<ol>
+<li>Copy this lesson folder if you want to save your take and keep a fresh copy of the original scene. Open <code>examples/physics-tutorial/04-record-take/04-record-take.toyfix</code>. Press <kbd>F4</kbd> for the project notes.</li>
+<li>At frame 1, press <kbd>Shift</kbd>+<kbd>F5</kbd> to enter Interactive mode with recording. Plain <kbd>F5</kbd> is for live play. Click the blue nudger, watch it hit the orange crate, and let the crate settle and return to its loop.</li>
+<li>Press <kbd>Enter</kbd> to bake. The clip library highlights the new take. Press <kbd>Shift+Enter</kbd> to place it at the movie playhead. Set the render markers to the interval you want to export. The scene has room for up to 15 seconds from frame 1. Press <kbd>Esc</kbd> during a run to cancel the recording.</li>
+</ol>
+
+<h2>2. Replay the performance</h2>
+<p>Scrub slowly toward the hit, then jump back to frame 1. The same frame gives you the same crate pose each time. The <a href="04-record-take.toyfix.inter">interactive sidecar</a> names the two actors under <code>record_nodes</code>. ToyFix reads their poses on each physics tick, interpolates them to movie frames, and stores the resulting transforms in the scene. The last recorded pose holds after the end of the take.</p>
+<p>The lesson records Bullet3 root-level rigid actors without authored transform keys. Undo the bake with <kbd>Ctrl</kbd>+<kbd>Z</kbd> before recording a different performance in the same scene.</p>
+
+<h2>3. Direct the shot</h2>
+<ol>
+<li>Press <kbd>F12</kbd> to watch the wide render-camera view. Press it again to return to Edit mode. Save and export a wide version with <kbd>Shift</kbd>+<kbd>F12</kbd>.</li>
+<li>Scrub to just before the hit. Press <kbd>Ctrl</kbd>+<kbd>F</kbd>, find <code>Low_Camera</code>, and press <kbd>Enter</kbd> to select it. Press <kbd>C</kbd> to add the cut at the playhead. In <kbd>F12</kbd> Render View, the shot now switches as you scrub across the cut.</li>
+<li>Try keyframing the low camera. Back in Edit mode, select it, press <kbd>K</kbd> at the cut, then advance several frames. Move the camera slightly along its local X axis, then press <kbd>K</kbd> again. Preview the resulting camera move in Render View.</li>
+<li>Save and export again using a different filename. Compare how the two shots feel even though the actors perform exactly the same motion.</li>
+</ol>
+
+<h2>4. Try a different cut</h2>
+<p>Move the camera cut a few frames earlier or later. A wide shot lets the viewer see the nudger coming. A close cut at the moment of impact can make the same hit feel sudden. The baked actor poses stay in place while you edit the camera track.</p>
+<p>Next lesson <a href="../05-material-take/05-material-take.html">Record a material response</a>.</p>
+</main>
+</body>
+</html>

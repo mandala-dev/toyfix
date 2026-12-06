@@ -1,0 +1,3 @@
+TOYFIX_MATERIAL 1
+property "baseColor" 3 0.18 0.29 0.32
+property "shininess" 1 9

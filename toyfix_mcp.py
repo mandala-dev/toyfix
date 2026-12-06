@@ -1,0 +1,481 @@
+"""Local MCP tools for controlling ToyFix over stdio."""
+import argparse
+import json
+import math
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parent
+PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
+DEFAULT_PROTOCOL = "2025-11-25"
+
+
+def tool(name, description, properties=None, read_only=False, optional=()):
+    properties = properties or {}
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object", "properties": properties,
+            "required": [key for key in properties if key not in optional], "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": read_only, "openWorldHint": False},
+    }
+
+
+TEXT = {"type": "string", "minLength": 1}
+OPTIONAL_TEXT = {"type": ["string", "null"]}
+NUMBER = {"type": "number"}
+FRAME = {"type": "integer"}
+MATERIAL_VALUE = {"type": "array", "items": NUMBER, "minItems": 1, "maxItems": 4}
+TOOLS = {
+    entry["name"]: entry for entry in (
+        tool("list_windows", "List live ToyFix windows, with window IDs and the scene each has open.",
+             read_only=True),
+        tool("attach_window", "Choose which already open ToyFix window this Codex session controls.",
+             {"window_id": TEXT}),
+        tool("save_scene", "Save unsaved edits to the open scene.", {}),
+        tool("get_record_set", "Inspect the recording mode, eligible nodes and enabled targets.", read_only=True),
+        tool("set_record_set", "Set automatic recording, or supply a custom list of eligible node names. Save explicitly to persist.",
+             {"mode": {"type":"string","enum":["automatic","custom"]}, "nodes":{"type":"array","items":TEXT}}, optional=("nodes",)),
+        tool("eval_project", "Submit one expression to the open project's live console.", {"source": TEXT}),
+        tool("inspect_rules", "Inspect the paused run: last fired rule, integer state, and pending timers in milliseconds.", read_only=True),
+        tool("get_state", "Get the open scene, meshes, assigned shaders, selected mesh, frame and playback state.",
+             read_only=True),
+        tool("open_scene", "Open a .toyfix scene in the live ToyFix window. Starts the desktop app on first use.",
+             {"path": TEXT}),
+        tool("create_clip", "Create a named pose clip on the selected node and open its local editor.", {"name": TEXT}),
+        tool("create_material_clip", "Create an unplaced clip for a shared material and open its local editor.", {"name": TEXT, "material": TEXT}),
+        tool("open_clip", "Audition a library clip on the selected node or inspect a recorded take.", {"name": TEXT}),
+        tool("close_clip", "Return from the local clip editor to the movie playhead."),
+        tool("place_clip", "Place a named clip on a node or a recorded take with its own targets. Frame is absolute.",
+             {"clip": TEXT, "node": OPTIONAL_TEXT, "frame": FRAME}),
+        tool("move_clip", "Move a strip from the current get_state strips list to an absolute start frame.",
+             {"index": FRAME, "frame": FRAME}),
+        tool("set_frame", "Pause and seek to an absolute Blender frame number.", {"frame": {"type": "integer"}}),
+        tool("set_playing", "Play or pause the single camera and shader timeline.", {"playing": {"type": "boolean"}}),
+        tool("select_mesh", "Select a scene node by its exact name, or pass null to clear selection.", {"name": OPTIONAL_TEXT}),
+        tool("add_primitive", "Create and select a primitive at the active node origin, or at the world origin with no selection. Dimensions are local X/Y/Z extents. Plane and Disc use X/Z.",
+             {"kind": {"type": "string", "enum": ["Plane", "Box", "Cylinder", "Torus", "Disc"]},
+              "dimensions": {"type": "array", "items": NUMBER, "minItems": 3, "maxItems": 3}}),
+        tool("add_rectangle", "Add a UV-mapped rectangle with a world-space center, facing the camera orientation at the current frame. Selects the new mesh in the live scene.",
+             {"name": TEXT, "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
+              "width": {"type": "number", "exclusiveMinimum": 0},
+              "height": {"type": "number", "exclusiveMinimum": 0}}),
+        tool("add_mesh", "Import a mesh by name from another .toyfix scene, preserving its geometry, UVs, and textures. Selects it in the live scene.",
+             {"source_scene": TEXT, "name": TEXT, "new_name": OPTIONAL_TEXT}),
+        tool("add_character", "Import one rigged .blend or FBX character and its clips. Optionally specify a Blender image datablock for diffuse color. Pass a Blender executable path or null to use Blender on PATH.",
+             {"path": TEXT, "name": TEXT, "blender": OPTIONAL_TEXT, "diffuse_image": TEXT},
+             optional=("diffuse_image",)),
+        tool("set_character_clip", "Place and trim an imported character clip. Scene frames are absolute; source samples are zero-based and inclusive.",
+             {"name": TEXT, "clip": TEXT, "first_frame": FRAME, "last_frame": FRAME,
+              "first_sample": FRAME, "last_sample": FRAME, "loop": {"type": "boolean"}}),
+        tool("rotate_node", "Rotate a rigid node about its pivot along an X, Y or Z axis in parent space. Applies a rotation offset to every timeline sample and updates descendants live.",
+             {"name": TEXT, "axis": {"type": "string", "enum": ["x", "y", "z"]},
+              "degrees": {"type": "number"}}),
+        tool("remove_mesh", "Delete a scene node by exact name from the live scene.",
+             {"name": TEXT}),
+        tool("assign_shader", "Set the selected mesh's shader, or pass null for Phong. For a shared material this changes every mesh using it. The result lists material mesh counts.",
+             {"path": OPTIONAL_TEXT}),
+        tool("create_material", "Create an unassigned material using the built-in Phong shader.",
+             {"name": TEXT}),
+        tool("duplicate_material", "Copy a material, including its shader values.",
+             {"name": TEXT, "new_name": TEXT}),
+        tool("assign_material", "Assign a shared material as the mesh's only material.",
+             {"mesh": TEXT, "material": TEXT}),
+        tool("set_material_shader", "Set a material's shader. Pass null to use built-in Phong.",
+             {"material": TEXT, "path": OPTIONAL_TEXT}),
+        tool("set_palette_swatch", "Store an RGBA swatch in a project slot (1-12), or clear it with null. get_state lists slots in order.",
+             {"slot":{"type":"integer","minimum":1,"maximum":12},
+              "color":{"type":["array","null"],"items":NUMBER,"minItems":4,"maxItems":4}}),
+        tool("get_corner_uv", "Inspect one face corner's UV. Batch and corner indices start at zero.", {"mesh":TEXT,"batch":FRAME,"corner":FRAME}),
+        tool("set_corner_uv", "Change a single mesh face corner, preserving UV seams.", {"mesh":TEXT,"batch":FRAME,"corner":FRAME,"u":NUMBER,"v":NUMBER}),
+        tool("register_image", "Register an external PNG, JPEG or PPM. get_state lists project image IDs and paths.", {"path": TEXT}),
+        tool("set_material_property", "Set a material uniform or image slot. For a slot supply one catalog ID, 0 for the default, or -1 for none.",
+             {"material": TEXT, "property": TEXT, "values": MATERIAL_VALUE}),
+        tool("key_material_property", "Key a uniform in the open material clip at a zero-based local frame. Image slot keys hold until the next key. Numeric uniforms interpolate component-wise.",
+             {"material": TEXT, "property": TEXT, "values": MATERIAL_VALUE, "frame": FRAME}),
+        tool("remove_material_key", "Remove a keyed property in the open material clip at a zero-based local frame. Pass null for all properties at that frame.",
+             {"material": TEXT, "property": OPTIONAL_TEXT, "frame": FRAME}),
+        tool("add_camera", "Create a scene camera from the current viewport view and select it.",
+             {"name": TEXT}),
+        tool("set_camera_cut", "Switch render cameras at an absolute frame. Use the camera node name from get_state, or null to remove the cut.",
+             {"frame": FRAME, "camera": OPTIONAL_TEXT}),
+        tool("add_light", "Create and select a light facing local negative Z. Use 45 degrees and a 1 by 1 area for unused shape parameters.",
+             {"name": TEXT, "kind": {"type": "string", "enum": ["point", "directional", "spot", "area"]},
+              "x": NUMBER, "y": NUMBER, "z": NUMBER, "red": NUMBER, "green": NUMBER, "blue": NUMBER,
+              "intensity": NUMBER, "spot_degrees": NUMBER, "area_width": NUMBER, "area_height": NUMBER}),
+        tool("focus_view", "Frame a named mesh and make it the orbit and zoom target. Pass null to frame the whole scene.",
+             {"name": OPTIONAL_TEXT}),
+        tool("orbit_view", "Orbit the preview by relative yaw and pitch in degrees. Defaults to the scene center until a mesh is focused.",
+             {"yaw": {"type": "number"}, "pitch": {"type": "number"}}),
+        tool("reset_view", "Reset focus, orbit, pan and zoom to the imported camera view."),
+        tool("set_view", "Set preview pan and zoom. Positive x/y shifts right/up. A zoom of 1 is the default framing.",
+             {"x": {"type": "number"}, "y": {"type": "number"},
+              "zoom": {"type": "number", "minimum": 0.2, "maximum": 20}}),
+        tool("render_video", "Export the open scene's saved timeline and shaders to an MP4 file with FFmpeg. Replaces an existing output.",
+             {"output": TEXT}),
+    )
+}
+
+
+def quoted_token(value):
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def validate(name, arguments):
+    if name not in TOOLS:
+        raise ValueError(f"Unknown tool: {name}")
+    schema = TOOLS[name]["inputSchema"]
+    properties = schema["properties"]
+    required = set(schema["required"])
+    if (not isinstance(arguments, dict) or not required <= arguments.keys()
+            or not arguments.keys() <= properties.keys()):
+        raise ValueError(f"Expected arguments: {', '.join(schema['required']) or '(none)'}")
+    for key, value in arguments.items():
+        spec = properties[key]
+        expected = spec["type"]
+        if expected == "number":
+            valid = type(value) in (float, int) and abs(value) <= 1e30 and math.isfinite(value)
+            if valid and "minimum" in spec:
+                valid = spec["minimum"] <= value <= spec["maximum"]
+        elif expected == "array" and spec["items"]["type"] == "string":
+            valid = isinstance(value,list) and all(isinstance(v,str) and v and not any(c in v for c in "\0\r\n") for v in value)
+        elif expected == "array":
+            valid = (isinstance(value, list) and spec["minItems"] <= len(value) <= spec["maxItems"]
+                     and all(type(item) in (float, int) and abs(item) <= 1e30 and math.isfinite(item)
+                             for item in value))
+        elif name == "eval_project":
+            valid = isinstance(value,str) and 0 < len(value.encode("utf-8")) <= 65536 and "\0" not in value
+        elif expected == "integer":
+            valid = type(value) is int and -(2**31) <= value < 2**31
+        elif expected == "boolean":
+            valid = type(value) is bool
+        else:
+            valid = ((isinstance(value, str) and bool(value) and
+                      not any(c in value for c in "\0\r\n")) or
+                     (value is None and isinstance(expected, list)))
+        if valid and "exclusiveMinimum" in spec:
+            valid = value > spec["exclusiveMinimum"]
+        if valid and "enum" in spec:
+            valid = value in spec["enum"]
+        if not valid:
+            raise ValueError(f"Invalid value for {key}")
+
+
+class ToyFix:
+    def __init__(self, executable):
+        self.executable = executable
+        self.directory = executable.parent / "live"
+        self.window_id = None
+
+    def windows(self):
+        result = {}
+        for file in sorted(self.directory.glob("*/state.json")):
+            ident = file.parent.name
+            if len(ident) != 32 or any(c not in "0123456789abcdef" for c in ident):
+                continue
+            try:
+                if time.time() - file.stat().st_mtime <= 15:
+                    state = json.loads(file.read_bytes())
+                    result[ident] = {"window_id": ident, "scene": state["scene"], "frame": state["frame"]}
+            except (OSError, ValueError, KeyError):
+                continue
+        return result
+
+    def target(self, *, replace_stale=False):
+        windows = self.windows()
+        if self.window_id in windows:
+            return self.window_id
+        if self.window_id is not None and not replace_stale:
+            return None
+        self.window_id = None
+        if len(windows) > 1:
+            raise RuntimeError("More than one ToyFix window is open. Use list_windows and attach_window.")
+        if windows:
+            self.window_id = next(iter(windows))
+        return self.window_id
+
+    def request(self, command, argument=""):
+        window_id = self.target()
+        if window_id is None:
+            raise RuntimeError("No active ToyFix window. Use list_windows, attach_window, or open_scene.")
+        ident = uuid.uuid4().hex
+        directory = self.directory / window_id
+        request = directory / f"request-{ident}"
+        temporary = request.with_suffix(".tmp")
+        reply = directory / f"reply-{ident}"
+        try:
+            temporary.write_bytes(f"{command}\n{argument}\n".encode("utf-8"))
+            temporary.replace(request)
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if reply.exists():
+                    response = json.loads(reply.read_bytes())
+                    reply.unlink()
+                    if "error" in response:
+                        raise RuntimeError(response["error"])
+                    return {"window_id": window_id, **response["result"]}
+                if not directory.is_dir():
+                    raise RuntimeError("The attached ToyFix window closed")
+                time.sleep(0.025)
+            raise RuntimeError("Timed out waiting for the ToyFix window")
+        finally:
+            request.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
+
+    def open(self, scene):
+        if self.target(replace_stale=True):
+            return self.request("open_scene", str(scene))
+        if not self.executable.is_file():
+            raise FileNotFoundError(f"Build ToyFix first. Executable missing: {self.executable}")
+        ident = uuid.uuid4().hex
+        process = subprocess.Popen(
+            [str(self.executable), str(scene), "--live-id", ident],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if ident in self.windows():
+                self.window_id = ident
+                return self.request("get_state")
+            if process.poll() is not None:
+                raise RuntimeError(f"ToyFix exited during startup (exit code {process.returncode})")
+            time.sleep(0.05)
+        raise RuntimeError("ToyFix did not register its window before the startup timeout")
+
+    def call(self, name, args):
+        validate(name, args)
+        if name == "list_windows":
+            return {"windows": list(self.windows().values())}
+        if name == "attach_window":
+            ident = args["window_id"]
+            if ident not in self.windows():
+                raise ValueError("ToyFix window ID was not found")
+            self.window_id = ident
+            return self.request("get_state")
+        if name == "set_record_set":
+            mode=args["mode"]
+            if (mode=="custom") != ("nodes" in args):
+                raise ValueError("Supply nodes only for custom mode")
+            return self.request(name, " ".join([mode, *(quoted_token(n) for n in args.get("nodes", []))]))
+        if name == "eval_project":
+            return self.request(name,args["source"])
+        if name in ("inspect_rules","get_record_set"):
+            return self.request(name)
+        if name == "get_state":
+            return self.request(name) if self.target() else {"running": False}
+        if name == "open_scene":
+            return self.open(local_path(args["path"], ".toyfix", must_exist=True))
+        if name in ("create_clip", "open_clip"):
+            return self.request(name, args["name"])
+        if name == "create_material_clip":
+            return self.request(name, f'{quoted_token(args["name"])} {quoted_token(args["material"])}')
+        if name == "close_clip":
+            return self.request(name)
+        if name == "place_clip":
+            return self.request(name, f'{quoted_token(args["clip"])} {quoted_token(args["node"] or "")} {args["frame"]}')
+        if name == "move_clip":
+            return self.request(name, f'{args["index"]} {args["frame"]}')
+        if name == "add_primitive":
+            return self.request(name, " ".join([args["kind"], *map(str, args["dimensions"])]))
+        if name == "add_rectangle":
+            name_token = quoted_token(args["name"])
+            numbers = " ".join(str(args[key]) for key in ("width", "height", "x", "y", "z"))
+            return self.request(name, f"{name_token} {numbers}")
+        if name == "add_mesh":
+            source = local_path(args["source_scene"], ".toyfix", must_exist=True)
+            tokens = (str(source), args["name"], args["new_name"] or "")
+            return self.request(name, " ".join(map(quoted_token, tokens)))
+        if name == "add_character":
+            if any(c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 133 for c in args["name"]):
+                raise ValueError("Enter a node name without spaces")
+            extension = Path(args["path"]).suffix.lower()
+            if extension not in {".blend", ".fbx"}:
+                raise ValueError("Choose a .blend or .fbx character file")
+            source = local_path(args["path"], extension, must_exist=True)
+            executable = args["blender"] or shutil.which("blender")
+            if not executable:
+                raise FileNotFoundError("Pass the Blender executable path or put Blender on PATH")
+            state = self.request("get_state")
+            directory = Path(state["scene"]).parent / "character-assets" / uuid.uuid4().hex
+            directory.mkdir(parents=True)
+            converted = directory / "character.toyfix"
+            accepted = False
+            try:
+                command = [executable, "-b", "--factory-startup", "--python-exit-code", "1",
+                           "--python", str(ROOT / "blender" / "import_character.py"), "--",
+                           str(source), str(converted), "--name", args["name"]]
+                if "diffuse_image" in args:
+                    command.extend(["--diffuse-image", args["diffuse_image"]])
+                subprocess.run(command, capture_output=True, text=True, timeout=120, check=True)
+                tokens = (str(converted), args["name"], "")
+                result = self.request("add_mesh", " ".join(map(quoted_token, tokens)))
+                accepted = True
+                return result
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(error.stdout[-2000:] or error.stderr[-2000:] or "Character import failed") from error
+            finally:
+                if accepted:
+                    converted.unlink(missing_ok=True)
+                    if not any(directory.iterdir()):
+                        directory.rmdir()
+                elif converted.is_file():
+                    # Preserve texture files if a live request failed after delivery.
+                    converted.unlink()
+                if directory.exists() and not any(directory.iterdir()):
+                    directory.rmdir()
+        if name == "set_character_clip":
+            values = (args["first_frame"], args["last_frame"], args["first_sample"],
+                      args["last_sample"], int(args["loop"]))
+            return self.request(name, f'{quoted_token(args["name"])} {quoted_token(args["clip"])} '
+                                      + " ".join(map(str, values)))
+        if name == "rotate_node":
+            return self.request(name, f'{quoted_token(args["name"])} {args["axis"]} {args["degrees"]}')
+        if name == "assign_shader":
+            return self.request(name, str(local_path(args["path"], ".shader", must_exist=True)) if args["path"] else "")
+        if name in {"create_material", "add_camera"}:
+            value = args["name"]
+            return self.request(name, quoted_token(value) if name == "add_camera" else value)
+        if name == "duplicate_material":
+            return self.request(name, " ".join(quoted_token(args[key]) for key in ("name", "new_name")))
+        if name == "assign_material":
+            return self.request(name, " ".join(quoted_token(args[key]) for key in ("mesh", "material")))
+        if name == "set_material_shader":
+            path = str(local_path(args["path"], ".shader", must_exist=True)) if args["path"] else ""
+            return self.request(name, f'{quoted_token(args["material"])} {quoted_token(path)}')
+        if name in {"get_corner_uv", "set_corner_uv"}:
+            request = f'{quoted_token(args["mesh"])} {args["batch"]} {args["corner"]}'
+            if name == "set_corner_uv":
+                request += f' {args["u"]} {args["v"]}'
+            return self.request(name, request)
+        if name == "register_image":
+            return self.request(name, str(Path(args["path"]).resolve(strict=True)))
+        if name == "set_palette_swatch":
+            return self.request(name, " ".join(map(str, [args["slot"], *(args["color"] or [])])))
+        if name in {"set_material_property", "key_material_property"}:
+            prop = args["property"]
+            if not prop.isascii() or not prop.isidentifier():
+                raise ValueError("Expected a shader uniform identifier")
+            values = args["values"]
+            numbers = " ".join(map(str, values))
+            request = f'{quoted_token(args["material"])} {prop} {len(values)} {numbers}'
+            if name == "key_material_property":
+                request += f' {args["frame"]}'
+            return self.request(name, request)
+        if name == "remove_material_key":
+            return self.request(name, f'{quoted_token(args["material"])} {args["frame"]} '
+                                      f'{quoted_token(args["property"] or "")}')
+        if name == "set_camera_cut":
+            return self.request(name, f'{args["frame"]} {quoted_token(args["camera"] or "")}')
+        if name == "add_light":
+            numbers = " ".join(str(args[key]) for key in (
+                "x", "y", "z", "red", "green", "blue", "intensity",
+                "spot_degrees", "area_width", "area_height",
+            ))
+            return self.request(name, f'{quoted_token(args["name"])} {args["kind"]} {numbers}')
+        if name == "focus_view":
+            return self.request(name, args["name"] or "")
+        if name == "orbit_view":
+            return self.request(name, f'{args["yaw"]} {args["pitch"]}')
+        if name in {"reset_view", "save_scene"}:
+            return self.request(name)
+        if name == "set_view":
+            return self.request(name, f'{args["x"]} {args["y"]} {args["zoom"]}')
+        if name == "set_playing":
+            return self.request(name, json.dumps(args["playing"]))
+        if name == "set_frame":
+            return self.request(name, str(args["frame"]))
+        if name in {"select_mesh", "remove_mesh"}:
+            return self.request(name, args["name"] or "")
+        state = self.request("get_state")
+        output = local_path(args["output"], ".mp4")
+        encoded = subprocess.run(
+            [sys.executable, str(ROOT / "render_video.py"), str(self.executable), state["scene"], str(output)],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if encoded.returncode:
+            raise RuntimeError(encoded.stderr.decode("utf-8", errors="replace").strip() or "Video export failed")
+        return {"output": str(output), "scene": state["scene"]}
+
+
+def local_path(value, extension, must_exist=False):
+    path = (ROOT / Path(value)).resolve(strict=must_exist)
+    if path.suffix.lower() != extension:
+        raise ValueError(f"Expected a {extension} path")
+    if must_exist and not path.is_file():
+        raise ValueError(f"Expected a file: {path}")
+    return path
+
+
+class RpcError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def dispatch(app, message):
+    method = message.get("method")
+    params = message.get("params", {})
+    if not isinstance(params, dict):
+        raise RpcError(-32602, "Expected object params")
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        return {
+            "protocolVersion": version if isinstance(version, str) and version in PROTOCOLS else DEFAULT_PROTOCOL,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "toyfix", "version": "1.0.0"},
+            "instructions": "Use list_windows and attach_window to choose an open ToyFix window. A single open window is selected automatically. Paths can be absolute or relative to the ToyFix repository.",
+        }
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": list(TOOLS.values())}
+    if method == "tools/call":
+        name = params.get("name")
+        if not isinstance(name, str):
+            raise RpcError(-32602, "Expected tool name")
+        try:
+            result = app.call(name, params.get("arguments", {}))
+        except (OSError, ValueError, RuntimeError) as error:
+            return {"isError": True, "content": [{"type": "text", "text": str(error)}]}
+        return {"structuredContent": result, "content": [{"type": "text", "text": json.dumps(result)}]}
+    raise RpcError(-32601, "Method not found")
+
+
+def serve(app):
+    for line in sys.stdin.buffer:
+        ident = None
+        try:
+            try:
+                message = json.loads(line)
+            except (ValueError, UnicodeError) as error:
+                raise RpcError(-32700, "Invalid JSON") from error
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+                raise RpcError(-32600, "Invalid request")
+            if "id" not in message:
+                continue
+            ident = message["id"]
+            response = {"result": dispatch(app, message)}
+        except RpcError as error:
+            response = {"error": {"code": error.code, "message": str(error)}}
+        sys.stdout.buffer.write(json.dumps({"jsonrpc": "2.0", "id": ident, **response}).encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path,
+                        default=ROOT / "build" / "clang" / ("toyfix.exe" if os.name == "nt" else "toyfix"))
+    args = parser.parse_args()
+    serve(ToyFix(args.app.resolve()))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,23 @@
+Lesson 3. Return to the loop
+
+F4 or Esc closes these notes.
+
+Press F5. The orange crate shuttles on its own.
+Leave the main playhead paused and watch one full loop.
+
+Click the blue bar to send it into the crate.
+The contact hands the orange crate over to Bullet3.
+Wait for it to settle. The crate eases back to the
+green mark and restarts its shuttle.
+
+Once the blue nudger settles, it turns toward the crate,
+waits a beat, and launches again. It does this after a hit
+or a miss. Aim it away first to see the miss case.
+
+Press P to pause. Click the blue nudger to select it.
+Use R, Y, a number, then Enter to turn it around Y.
+M moves it and S scales it using the usual controls.
+The yellow nose points along its launch direction.
+Press P again to resume, then click it to launch.
+
+Press Esc to reset. Open 03-shuttle.html for the walkthrough.

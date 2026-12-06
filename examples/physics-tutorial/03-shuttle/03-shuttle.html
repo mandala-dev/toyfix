@@ -1,0 +1,68 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToyFix Physics Tutorial — Lesson 3</title>
+<style>
+:root { color-scheme: dark; }
+body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.2rem 3rem; background: #14171d; color: #dee5ed; font: 1rem/1.65 system-ui, sans-serif; }
+h1, h2 { color: #f1f5f9; line-height: 1.25; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #343d47; padding-bottom: .3rem; }
+a, code, kbd { color: #92e2ed; }
+pre { padding: .9rem; background: #1c222b; overflow-x: auto; }
+li { margin: .45rem 0; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="../02-handoff/02-handoff.html">Lesson 2. Nudge a moving crate</a></p>
+<h1>Lesson 3. Return to the loop</h1>
+<p>In Lesson 2, Bullet3 kept control of the crate after it stopped. In this lesson the scene gives that control back to animation. The crate returns to its starting mark and starts shuttling again.</p>
+
+<h2>1. Watch the loop</h2>
+<ol>
+<li>Open <code>examples/physics-tutorial/03-shuttle/03-shuttle.toyfix</code>. Press <kbd>F4</kbd> for the notes, then close them.</li>
+<li>Press <kbd>F5</kbd>. Leave the main timeline paused. The orange crate starts moving as soon as you enter Interactive mode. Watch for at least three seconds to see it go out and back.</li>
+<li>Click the blue bar behind the track. It slides forward and contacts the crate. The crate leaves its path. Wait for it to come to rest and for Bullet3 to put its body to sleep. It then eases back to the green mark and restarts the loop.</li>
+</ol>
+
+<h2>2. Read the two files</h2>
+<p>The <a href="03-shuttle.toyfix.animation.yaml">animation sidecar</a> defines the <code>shuttle</code> clip. Its numbers are milliseconds from the start of the clip. It travels along X and ends at its first pose. <code>loop: true</code> repeats those keys on a local clock, independent of the main playhead.</p>
+<p>The <a href="03-shuttle.toyfix.inter">interactive sidecar</a> declares the crate as <code>body: switchable</code>. The actions say which driver takes control and when.</p>
+<pre><code>on_start:
+  Crate:
+    play: shuttle
+on_contact:
+  Nudger:
+    target: Crate
+on_settle:
+  Crate:
+    play: shuttle
+    blend_in_ms: 600</code></pre>
+<ol>
+<li><strong>Start.</strong> The clip supplies a target pose on each physics tick. During this phase the crate is kinematic.</li>
+<li><strong>Contact.</strong> A new solid contact between the blue bar and the orange crate switches the crate to a dynamic body. It carries its current velocity into the simulation, and ToyFix adds the crate's configured <code>push</code>. The blue bar provides the trigger. The crate's YAML sets the extra kick.</li>
+<li><strong>Settle.</strong> Bullet reports that the crate is asleep. ToyFix takes the resting pose and blends it to the first key over 600 ms. The return motion is kinematic. At the end of the blend the clip starts again at 0 ms.</li>
+</ol>
+
+<h2>3. Aim the nudger</h2>
+<p>Press <kbd>P</kbd> to pause the run. Click the blue nudger. Use <kbd>R</kbd>, then <kbd>Y</kbd>, type an angle and press <kbd>Enter</kbd>. You can also drag with the normal transform controls. <kbd>M</kbd> moves the box and <kbd>S</kbd> scales it. Press <kbd>P</kbd> again and click it to launch along its yellow nose. The temporary pose applies to this run. <kbd>Esc</kbd> returns to the authored scene.</p>
+<p>The nudger uses <code>push_local: 0 0 5.5</code>, so the launch follows its local +Z axis. The floor uses <code>plane: true</code> for an infinite Bullet3 collision surface, with a large visible mesh over it.</p>
+
+<h2>4. Let the nudger aim itself</h2>
+<p>The first click starts the nudger. Whenever Bullet3 then puts it to sleep, ToyFix samples the crate's current position and turns the nudger around world Y to face it. The nudger waits briefly after the turn, then launches along its local +Z. The crate can move during the windup, so the next shot can miss. The nudger's own settling triggers another attempt either way.</p>
+<pre><code>on_settle:
+  Nudger:
+    aim_at: Crate
+    duration_ms: 450
+    wait_ms: 200</code></pre>
+<p>These fields define a turn, a pause, and a launch using the existing <code>push_local</code>. Try aiming the nudger away from the crate before the first click and watch what it does after it stops.</p>
+
+<h2>5. Try a slower return</h2>
+<p>Copy the lesson folder. Change <code>blend_in_ms</code> from <code>600</code> to <code>1500</code> in the copy, then reopen and repeat. Compare the time it takes to get back to the green mark. The wait for Bullet to settle and the three-second shuttle cycle keep their own timing.</p>
+<p>This lesson uses Bullet3. A global override in <code>ToyFix.cfg</code> can select another engine, so leave it unset or set it to <code>bullet3</code>. Press <kbd>Esc</kbd> to reset the run. The loop and its recovery are live Interactive behavior. Recording them for a movie is still a separate step.</p>
+<p>Next lesson <a href="../04-record-take/04-record-take.html">Record the take, then move the camera</a>.</p>
+</main>
+</body>
+</html>
