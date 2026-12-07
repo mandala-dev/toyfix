@@ -55,12 +55,17 @@ outside the default discovery paths, pass `-DCMAKE_PREFIX_PATH=/path/to/install`
 The initial phone build targets 64-bit ARM, Android 8.0 (API 26) or newer,
 and OpenGL ES 3.0. It opens the bundled chair scene in landscape and keeps
 the editable project in app-private storage. The editor retains its desktop
-keyboard shortcuts. On the main Android viewport, tap the top button to switch between
-**Select** and **Orbit**. Tap with a finger or stylus to select, or drag in Orbit
-to rotate the view. In either mode, slide two fingers to pan and pinch or spread
-them to zoom around their midpoint. You can pan and zoom in the same gesture.
-The timeline keeps its own controls. **Alt+1** selects Select, **Alt+2** selects
-Orbit, and **Alt+arrows** rotate the view in Orbit mode.
+keyboard shortcuts. Orbit is the default in the editor. Hold the mode button beside the
+bottom-left power icon and tap a mesh with a second finger or stylus to select
+it. With one pointer, drag from the mode button onto the mesh and release.
+Double-tap or double-click the button to stay in Select; repeat to return to
+Orbit. In permanent Select, tap the Shift arrow to toggle multi-selection. Picks then
+behave like Shift-clicks. Tap the focus brackets in either mode to frame the
+selection, just like **F**. Tap the gamepad at the far right to enter Interactive
+mode (**F5**). Tap the lit gamepad to return to the editor (**Esc**). **Alt+1** chooses Select and **Alt+2** chooses Orbit. **Alt+arrows**
+rotate in Orbit. In either mode, slide two fingers to pan and pinch to zoom.
+
+Use Move, Rotate or Scale to start a transform. Pick an optional axis, drag in the viewport, then tap the checkmark to apply or the cross to cancel. Undo and Redo sit beside the transform tools. On narrower windows, look under Transform or the three-dot menu. The menu also opens Add, the scene navigator, Object/Vertex mode, project files and recording. Key appears while editing a pose clip. In Interactive, the bar offers Pause/Resume and single-step for runs that support pausing, plus Restart. A recording has Keep and Discard buttons.
 
 On Linux, use the same submodules and sibling Plague Scheme checkout as the
 desktop build. Install JDK 17, CMake, Ninja, Bash and Python 3. Set
@@ -69,7 +74,7 @@ command-line tools, install the following SDK components and build from the
 repository root:
 
 ```sh
-sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" \
+sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-36" \
     "build-tools;35.0.0" "ndk;28.2.13676358"
 git clone --depth 1 --branch release-3.4.20 https://github.com/libsdl-org/SDL.git ../SDL-android
 export TOYFIX_SDL_SOURCE="$PWD/../SDL-android"
@@ -83,6 +88,43 @@ phone. Install and launch from the repository root:
 "$ANDROID_HOME/platform-tools/adb" install -r build/android/toyfix-arm64-debug.apk
 "$ANDROID_HOME/platform-tools/adb" shell am start -n dev.mandala.toyfix/.ToyFixActivity
 ```
+
+For a disposable on-device check, build the separate app ID and use ADB for
+the full cycle. The test app has its own scene storage. Omit the intent extra
+when checking the normal save prompt.
+
+```sh
+android/build-debug-apk.sh --dev-check
+adb install -r build/android/toyfix-arm64-dev-check.apk
+adb shell am start -S -W -n dev.mandala.toyfix.devcheck/dev.mandala.toyfix.ToyFixActivity --ez disable-save-warning true
+# Exercise the feature and inspect the result.
+adb shell am force-stop dev.mandala.toyfix.devcheck
+adb uninstall dev.mandala.toyfix.devcheck
+```
+
+### Google Play bundle
+
+The Play build uses the same native libraries, Java code and assets as the
+sideload APK. Install Google's [bundletool 1.18.3](https://github.com/google/bundletool/releases/tag/1.18.3)
+at `$ANDROID_HOME/bundletool/bundletool-all-1.18.3.jar`, or set
+`BUNDLETOOL_JAR` to the downloaded JAR.
+
+```sh
+android/build.sh --play 1 0.6-internal
+```
+
+The arguments are the Play version code and the version name shown to testers.
+Increase the code for each new upload. The script signs and verifies
+`build/android/toyfix-arm64-1.aab` with JDK 17's `jarsigner` and validates
+it with bundletool. The release manifest targets API 36, supports API 26 and
+later, and uses the application ID `dev.mandala.toyfix`.
+
+The upload keystore (`upload.p12`, alias `toyfix-upload`) and its password
+file (`upload-password`) live under `~/.local/share/toyfix-signing/`.
+Set `TOYFIX_SIGNING_DIR` to use another private location. Keep a recoverable
+encrypted backup. The public certificate is `upload-certificate.pem`.
+In Play Console, create an internal testing release, choose Google's
+app-signing key option on first enrollment, and upload the signed AAB.
 
 ## Scripted inspection gate
 
@@ -127,7 +169,7 @@ open with their baked world-space geometry. In Blender, connect an Image Texture
 Base Color to export it. Untextured materials use their viewport diffuse color.
 Phong uses scene lights when present and a camera-relative fallback otherwise.
 
-- Click a visible mesh to select it. The title bar shows the mesh and its shader.
+- In Select mode, click a visible mesh to select it. Double-click the bottom Orbit button or press **Alt+1** to enter Select. The title bar shows the mesh and its shader.
 - Press **F1** to open the [ToyFix guide](docs/index.html) in your browser.
 - Press **F2** to rename the selected node in the upper-left callout. **Enter**
   confirms and **Esc** cancels.
@@ -139,7 +181,7 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   mesh's named material. Press **O**, then **P**, to restore Phong. Legacy per-mesh assignments use the
   `scene.toyfix.shaders` sidecar.
 - **Ctrl+N** (**Cmd+N** on macOS) opens the new-scene HUD after the usual unsaved-changes prompt. Choose with the mouse or Up/Down and Enter. Esc keeps the current scene. Ctrl+S names the new project.
-- A floppy icon appears when the scene has unsaved edits. Press **Ctrl+S**
+- Tap the upper-right floppy to save unsaved edits. A successful save hides the button. Press **Ctrl+S**
   (or **Cmd+S**) or use the MCP command `save_scene` to save them. Use **Ctrl+Shift+S** (**Cmd+Shift+S** on macOS) for Save As. Subsequent saves go to the chosen file. The scene
   file also remembers the viewport, playhead, and active node. Playback starts
   paused when you reopen it. Moving or resizing the window marks the project
@@ -175,7 +217,7 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   the preview.
 - The main timeline drives camera cuts, node poses, material properties, and
   shader time. The arrangement shows one strip per placement. Select a strip with Up/Down or a click. Drag it or use Shift+Left/Right to move it. Enter or a double-click opens it in local time. Esc returns to the arrangement.
-  **Ctrl+T** shows or hides the timeline stack.
+  **Ctrl+T** or the bottom-left power button hides and restores the bar, timeline stack and callouts. The power button stays accessible.
   A selected mesh's named material appears in the stack once, even when shared.
   Select a camera and press **C** to cut to it at the playhead, **Shift+C** to
   remove the cut, or **F12** to render the current inspection camera. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Movie export follows timeline cuts. Select a node and press **C** for its clips. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
@@ -202,7 +244,7 @@ Press **O**, then **S**, to toggle smooth or flat shading on a selected mesh.
 
 Select a mesh and press **Tab**. Click a vertex, **Shift+click** to add or
 remove vertices, or press **A** to select all. Use **M** and **S** with numeric
-entry or a left drag. **F9**, then **A**, chooses the MSAA level for preview and export
+entry or a left drag. In the upper-right HUD, tap Snap to toggle it or drag the AA slider to a supported sample count. **F9**, then **A**, chooses the MSAA level for preview and export
 (default 4×, saved in the scene file). **F9**, then **S**, toggles vertex snapping against
 other scene geometry. Press **Tab** again to return to object mode. Saved
 scenes and new Blender exports keep triangle and quad faces in ToyFix v3.

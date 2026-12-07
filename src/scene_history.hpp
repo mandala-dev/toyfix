@@ -95,6 +95,8 @@ public:
         return redo ? restore(scene, nav, selection, redoStack, undoStack) :
                       restore(scene, nav, selection, undoStack, redoStack);
     }
+    bool canUndo() const { return !undoStack.empty(); }
+    bool canRedo() const { return !redoStack.empty(); }
     bool dirty() const { return revision != savedRevision; }
     void markSaved() { savedRevision = revision; }
 };

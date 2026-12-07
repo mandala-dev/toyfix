@@ -1,6 +1,6 @@
 #pragma once
 
-namespace bitgui { class Canvas; }
+namespace bitgui { class Canvas; struct DisplaySpace; }
 
 #include "multisampling.hpp"
 
@@ -59,7 +59,7 @@ public:
     void assign(Object& object, fs::path path) const;
     std::shared_ptr<ShaderEffect> loadEffect(const fs::path& path) const;
     void drawUvFace(int width,int height,Viewport tile,const Batch& batch,size_t corner);
-    void flushHud(bitgui::Canvas& canvas, int width, int height);
+    void flushHud(bitgui::Canvas& canvas, const bitgui::DisplaySpace& space);
     void draw(int frame, Viewport view, RenderPass pass = RenderPass::scene, const Navigation& nav = {},
               int selected = -1, int previewBar = 0, bool groupSelected = false,
               const std::vector<const InteractiveLook*>* runLooks = nullptr, int runFrame = 0,

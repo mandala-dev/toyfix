@@ -1,5 +1,51 @@
 ﻿ToyFix development TODO
 
+Release checklist from 0.5 to 0.9
+
+0.6 — Readable controls on the tablet
+- [x] Put density-aware layout and pointer conversion in BitGUI for ToyFix
+  and ToyCut. Keep the 3D framebuffer at native resolution.
+- [x] Use BitGUI controls for dirty-project Save, vertex snapping and a
+  stepped AA slider populated from the GPU's supported sample counts.
+- [ ] Check the full editor on a compact phone, the high-density tablet and
+  a desktop monitor at fractional scale. Check HUD text, clip keys, the
+  timeline, project notes, dialogs and touch targets after a resize.
+
+0.7 — Finish a project using touch
+- [ ] On a clean install, create a scene, name it, save it, reopen it and
+  export a copy to a user-selected Android folder. Check cancellation and
+  permission loss. Reopen scenes with textures and animation sidecars.
+- [ ] Use a stylus and then fingers alone to select, orbit, pan, zoom,
+  choose a camera and scrub the take. Check that HUD touches leave the
+  selection and view alone. Repeat the workflow with a keyboard.
+
+0.8 — Rehearse the Play release
+- [x] Build and validate the first signed, non-debuggable internal testing AAB
+  for dev.mandala.toyfix. Keep the sideload APK as a separate build.
+- [ ] Owner: back up the upload keystore and its password to encrypted storage.
+  Increase the version code for each subsequent Play upload.
+- [x] Verify API 36 targeting, required GLES 3 filtering and 16 KB alignment
+  of both ARM64 libraries and the tablet's locally generated split APKs.
+- [ ] Install the Play-generated APKs through an internal test track. Test
+  upgrades with an existing project, suspend/resume and low-memory restart.
+  Compare a short camera export with the desktop reference and verify which
+  video export paths work on Android without desktop FFmpeg.
+
+0.9 — Publish on Google Play
+- [x] Owner: complete Android developer account verification.
+- [ ] Check the production-access testing requirements shown in Play Console.
+- [ ] Prepare the listing, tablet and phone screenshots, privacy policy,
+  Data safety declaration and content rating from the actual release build.
+- [ ] Complete applicable closed testing, resolve pre-launch report issues,
+  upload the 0.9 bundle and roll out to production. Verify a fresh install
+  from the public listing before adding the Play link to toyfix.org.
+- [ ] Tag 0.9 and publish the matching desktop builds and sideload APK.
+
+Google Play release references
+https://developer.android.com/guide/app-bundle
+https://developer.android.com/google/play/requirements/target-sdk
+https://developer.android.com/guide/practices/page-sizes
+
 Record an Interactive take, then direct the camera in Edit mode
 
 - Record the poses of nodes driven by Interactive actions or physics on one

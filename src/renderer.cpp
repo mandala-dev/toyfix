@@ -437,12 +437,11 @@ void Renderer::drawUvFace(int width,int height,Viewport tile,const Batch& batch,
 }
 
 
-void Renderer::flushHud(bitgui::Canvas& canvas, int width, int height) {
-    glViewport(0, 0, width, height);
+void Renderer::flushHud(bitgui::Canvas& canvas, const bitgui::DisplaySpace& space) {
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    canvas.flush(width, height);
+    canvas.flush(space);
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
 }

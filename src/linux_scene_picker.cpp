@@ -1,3 +1,4 @@
+#include <bitgui/display_space.hpp>
 #include "linux_scene_picker.hpp"
 #include <algorithm>
 #include <bitgui/text_edit.hpp>
@@ -100,8 +101,7 @@ void LinuxScenePicker::draw(bitgui::Canvas &canvas, int w, int h) {
 }
 
 std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
-    int w, h;
-    SDL_GetWindowSizeInPixels(window, &w, &h);
+    const auto space=bitgui::DisplaySpace::fromWindow(window);
     auto edit = [&] {
         editing = SDL_StartTextInput(window);
         text.clear();
@@ -111,9 +111,7 @@ std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
     if (e.type == SDL_EVENT_MOUSE_WHEEL)
         tree.move(e.wheel.y > 0 ? -1 : 1);
     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-        int ww, wh;
-        SDL_GetWindowSize(window, &ww, &wh);
-        int x = e.button.x * w / ww, y = h - 1 - e.button.y * h / wh;
+        const int x=space.inputX(e.button.x), y=space.inputY(e.button.y);
         if (tree.overPrompt(x, y)) {
             if (!editing)
                 edit();

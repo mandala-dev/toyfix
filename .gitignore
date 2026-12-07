@@ -27,6 +27,10 @@ __pycache__/
 venv/
 
 # Local tooling, credentials, and editor metadata
+*.p12
+*.jks
+*.keystore
+upload-password
 /.codex/
 /.vscode/
 /.idea/
