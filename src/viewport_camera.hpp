@@ -8,8 +8,7 @@ inline constexpr float minPreviewZoom = .0001f;
 inline constexpr float maxPreviewZoom = 1000.0f;
 
 bool focusView(const Scene& scene, int frame, int node, bool frameTarget, Navigation& navigation,
-               bool includeChildren = false,
-               const std::array<float, 3>* localPivot = nullptr, bool preserveScale = false,
+               bool preserveScale = false,
                const std::vector<std::pair<int, bool>>* selection = nullptr, float aspect = 0);
 bool frameSceneExtents(const Scene& scene, int frame, Navigation& nav, int width, int height, int bottomInset);
 bool orbitView(const Scene& scene, int frame, float yaw, float pitch, Navigation& navigation);

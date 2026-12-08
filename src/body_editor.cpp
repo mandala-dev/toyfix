@@ -1,4 +1,5 @@
 #include "body_editor.hpp"
+#include "bitgui/display_space.hpp"
 #include "bitgui/numeric_hud_menu.hpp"
 #include "mesh_edit.hpp"
 #include <algorithm>
@@ -185,6 +186,39 @@ void BodyEditor::finishNumber(bitgui::NumberPad::Action a) {
             error = "Enter a finite number";
     }
 }
+// A modal editor consumes input even outside its panel. Window and app events
+// still go through the main dispatcher.
+std::optional<BodyEditor::Action> BodyEditor::handleInput(const SDL_Event& e, const bitgui::DisplaySpace& space) {
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        finger.reset();
+        cancelPointer();
+        return {};
+    }
+    if (e.type < SDL_EVENT_KEY_DOWN || e.type >= SDL_EVENT_USER) return {};
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) return key(e.key.key);
+    if (e.type >= SDL_EVENT_FINGER_DOWN && e.type <= SDL_EVENT_FINGER_CANCELED) {
+        const auto& f = e.tfinger;
+        if (f.touchID == SDL_MOUSE_TOUCHID || f.touchID == SDL_PEN_TOUCHID) return Action::stay;
+        const auto id = std::make_pair(f.touchID, f.fingerID);
+        const bool down = e.type == SDL_EVENT_FINGER_DOWN, up = e.type == SDL_EVENT_FINGER_UP;
+        if (down && !finger) finger = id;
+        if (finger != id) return Action::stay;
+        if (up || e.type == SDL_EVENT_FINGER_CANCELED) finger.reset();
+        if (e.type == SDL_EVENT_FINGER_CANCELED) {
+            cancelPointer();
+            return Action::stay;
+        }
+        return pointer(int(f.x * space.width), space.height - 1 - int(f.y * space.height), down, up);
+    }
+    if (!finger && e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which != SDL_TOUCH_MOUSEID)
+        return pointer(space.inputX(e.motion.x), space.inputY(e.motion.y), false, false);
+    if (!finger && (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+        e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT)
+        return pointer(space.inputX(e.button.x), space.inputY(e.button.y),
+                       e.type == SDL_EVENT_MOUSE_BUTTON_DOWN, e.type == SDL_EVENT_MOUSE_BUTTON_UP);
+    return Action::stay;
+}
+
 BodyEditor::Action BodyEditor::key(SDL_Keycode k) {
     if (pad) {
         finishNumber(pad->key(k));

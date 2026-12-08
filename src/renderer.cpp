@@ -649,6 +649,15 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         const auto& object = scene.objects[i];
         if (!object.skin || !visible(i)) continue;
+        // Edit and depth-pick the same bind vertices used by the point overlay.
+        if (static_cast<int>(i) == selected && (meshSelection || depthPicking)) {
+            for (const auto& batch : object.batches) {
+                if (!batch.skinVertices) continue;
+                const auto& vertices = *batch.skinVertices;
+                batch.gpuVertices->upload(vertices.data(), vertices.size() * sizeof(Vertex), GL_STREAM_DRAW);
+            }
+            continue;
+        }
         auto palette = skinOverride && skinOverride->node == i ?
             skinOverride->palette : skinPalette(object, frame, scene.fps);
         if (skinOverride && skinOverride->node == i && skinOverride->releaseWorld) {

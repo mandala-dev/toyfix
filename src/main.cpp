@@ -27,6 +27,7 @@
 #include "node_names.hpp"
 #include <bitgui/numeric_hud_menu.hpp>
 #include "renderer.hpp"
+#include "resize_frame.hpp"
 #include "viewport_camera.hpp"
 #include "viewport_edit.hpp"
 #include "video_export.hpp"
@@ -423,47 +424,6 @@ int editorSelection(const Scene& scene) {
     return found == scene.objects.end() ? -1 : static_cast<int>(found - scene.objects.begin());
 }
 
-class LiveResizeWatch {
-    SDL_Window* window;
-    SDL_WindowID id;
-    std::function<void()> paint;
-    bool painting = false;
-    std::exception_ptr error;
-
-    static bool SDLCALL onEvent(void* userdata, SDL_Event* event) {
-        if (!SDL_IsMainThread()) return true;
-        switch (event->type) {
-        case SDL_EVENT_WINDOW_EXPOSED:
-        case SDL_EVENT_WINDOW_MOVED:
-        case SDL_EVENT_WINDOW_RESIZED:
-            break;
-        default:
-            return true;
-        }
-        auto& self = *static_cast<LiveResizeWatch*>(userdata);
-        if (event->window.windowID != self.id || self.painting || self.error ||
-            SDL_GL_GetCurrentWindow() != self.window) return true;
-        // Native move and resize loops can block the preview event pump.
-        self.painting = true;
-        try { self.paint(); }
-        catch (...) { self.error = std::current_exception(); }
-        self.painting = false;
-        return true;
-    }
-
-public:
-    LiveResizeWatch(SDL_Window* window, std::function<void()> paint)
-        : window(window), id(SDL_GetWindowID(window)), paint(std::move(paint)) {
-        must(SDL_AddEventWatch(onEvent, this));
-    }
-
-    ~LiveResizeWatch() { SDL_RemoveEventWatch(onEvent, this); }
-    LiveResizeWatch(const LiveResizeWatch&) = delete;
-    LiveResizeWatch& operator=(const LiveResizeWatch&) = delete;
-
-    void rethrowError() const { if (error) std::rethrow_exception(error); }
-};
-
 Viewport framebufferView(const bitgui::DisplaySpace& s, Viewport v) {
     const int x=s.framebufferX(v.x), y=s.framebufferY(v.y);
     return {x,y,s.framebufferX(v.x+v.width)-x,s.framebufferY(v.y+v.height)-y};
@@ -716,25 +676,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (properties.empty()) return {};
         return std::next(properties.begin(), std::clamp(propertyRow,0,int(properties.size())-1))->first;
     };
-    auto timelineBottom = [&](int height) {
-        return !interactive && !renderView && timelineVisible ? bitgui::ViewportBar::height(height) : 0;
-    };
-    auto timelineBar = [&](int height) {
-        int rows = static_cast<int>(strips.size());
-        if (editStrip >= 0) {
-            const auto& strip = strips[editStrip];
-            rows = 1;
-            if (strip.source == StripSource::placed) {
-                const auto& p = stripPlacement(strip);
-                if (auto clip = activeMaterialClip()) rows = static_cast<int>(scene.materials.at(clip->material).properties.size());
-                else if (p.node.empty()) {
-                    const auto& take = *scene.sequence.takes.at(p.clip);
-                    rows = static_cast<int>(take.tracks.size() + take.propertyRowCount());
-                }
-            }
-        }
-        return timelineVisible ? timelineStackHeight(height - timelineBottom(height), rows, trackScroll) : 0;
-    };
     auto seek = [&](int next) {
         next = std::clamp(next, 0, last);
         if (frame != next) scene.previewKey.reset();
@@ -868,19 +809,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         redraw = true;
     };
     std::optional<BodyEditor> bodyEditor;
-    std::optional<SDL_FingerID> bodyFinger;
     bitgui::CalloutRow bodyBadge{};
     int bodyBadgeNode = -1;
     std::string bodyBadgeText;
     bool keyboardPress = false;
-    auto openPhysics = [&] {
-        if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
-            throw std::runtime_error("Select one mesh in Object mode");
-        bodyFinger.reset();
-        bodyEditor.emplace(makeBodyEditor(physicsTarget(scene.objects[selected].name)));
-        playing = false;
-        redraw = true;
-    };
     auto setRelease = [&](int node, std::optional<ReleaseCue> cue) {
         if (interactive || meshEdit || editStrip >= 0 || transformMode)
             throw std::runtime_error("Return to the movie before editing releases");
@@ -1384,14 +1316,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (!meshEdit && !secondarySelection.empty()) {
             auto nodes = secondarySelection;
             nodes.emplace_back(selected, groupSelected);
-            return focusView(scene, frame, -1, true, nav, false, nullptr, preserveScale, &nodes, aspect);
-        }
-        if (meshEdit && selected >= 0 && !meshSelection.empty()) {
-            const auto pivot = meshSelectionCenter(scene.objects[selected], meshSelection);
-            return focusView(scene, frame, selected, true, nav, false, &pivot, preserveScale, nullptr, aspect);
+            return focusView(scene, frame, -1, true, nav, preserveScale, &nodes, aspect);
         }
         const int target = selected == scene.inspectionCameraNode() ? -1 : selected;
-        return focusView(scene, frame, target, true, nav, groupSelected, nullptr, preserveScale, nullptr, aspect);
+        return focusView(scene, frame, target, true, nav, preserveScale, nullptr, aspect);
     };
     auto focusSelection = [&] {
         finishViewGesture();
@@ -2796,7 +2724,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto canEditVertices = [&] {
         if (selected < 0 || !secondarySelection.empty()) return false;
         const auto& node = scene.objects[selected];
-        return node.spline || pointRoot() >= 0 || (!groupSelected && !node.skin && !node.batches.empty());
+        return node.spline || pointRoot() >= 0 || (!groupSelected && !node.batches.empty());
     };
     auto toggleVertexMode = [&] {
         if (transformMode) endTransform(false);
@@ -2813,8 +2741,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         } else if (canEditVertices() && pointRoot() >= 0) {
             pointEdit = true;
             status.clear();
-        } else if (selected >= 0 && scene.objects[selected].skin) {
-            status = "Character skin geometry is edited in its source file";
+
         } else if (canEditVertices()) {
             meshEdit = true;
             status = "Vertex edit: click, Shift+click, A select all, M move, S scale";
@@ -2973,7 +2900,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     using Bar = bitgui::ViewportBar;
     bitgui::ViewportBarInput barInput;
+    barInput.focusDoubleTap = true;
     barInput.select(true);
+    auto viewportSelects = [&] {
+        return barInput.selecting() || (!barInput.holdingMode() && (meshEdit || editingPoints()));
+    };
     bitgui::Tooltips tips;
     bool showControlLabels=false;
     bool windowMenu = false, gizmoSetup = false;
@@ -2990,21 +2921,43 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     bool penDown = false;
     struct ToolPress { SDL_MouseID pointer; int x, y; };
     std::optional<ToolPress> toolPress;
-    auto canNavigateViewport = [&] {
-        return !bodyEditor && !interactive && !renderView && !navigator && !transformMenu && !inlineEdit &&
-               !projectNotes && !console.open && !transformMode
+    enum class EditorLayer { viewport, toolbarMenu, notes, modal };
+    auto editorLayer = [&] {
+        if (bodyEditor || drop || pathPreview || renderView || inlineEdit || console.open
 #if defined(__linux__) && !defined(__ANDROID__)
-               && !scenePicker
+            || scenePicker
 #endif
-               ;
+        ) return EditorLayer::modal;
+        if (projectNotes) return EditorLayer::notes;
+        if (navigator || transformMenu || transformMode) return EditorLayer::toolbarMenu;
+        return EditorLayer::viewport;
+    };
+    auto canNavigateViewport = [&] {
+        return !interactive && editorLayer() == EditorLayer::viewport;
     };
     using Button = Bar::Button;
     auto hasToolbar = [&] {
-        return !bodyEditor && !renderView && !inlineEdit && !projectNotes && !console.open
-#if defined(__linux__) && !defined(__ANDROID__)
-               && !scenePicker
-#endif
-               ;
+        const auto layer = editorLayer();
+        return layer == EditorLayer::viewport || layer == EditorLayer::toolbarMenu;
+    };
+    auto timelineBottom = [&](int height) {
+        return !interactive && hasToolbar() && timelineVisible ? bitgui::ViewportBar::height(height) : 0;
+    };
+    auto timelineBar = [&](int height) {
+        int rows = static_cast<int>(strips.size());
+        if (editStrip >= 0) {
+            const auto& strip = strips[editStrip];
+            rows = 1;
+            if (strip.source == StripSource::placed) {
+                const auto& p = stripPlacement(strip);
+                if (auto clip = activeMaterialClip()) rows = static_cast<int>(scene.materials.at(clip->material).properties.size());
+                else if (p.node.empty()) {
+                    const auto& take = *scene.sequence.takes.at(p.clip);
+                    rows = static_cast<int>(take.tracks.size() + take.propertyRowCount());
+                }
+            }
+        }
+        return timelineVisible ? timelineStackHeight(height - timelineBottom(height), rows, trackScroll) : 0;
     };
     auto canTransform = [&](bool rotation) {
         return selected >= 0 && (!editingPoints() || !rotation) && (!meshEdit || (!rotation && !meshSelection.empty()));
@@ -3067,6 +3020,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     enum class SettingControl { snap, aa, setup, labels, scale, rotate, move, back };
     bitgui::HudControlPointer<SettingControl> controlPointer;
+    auto openPhysics = [&] {
+        if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
+            throw std::runtime_error("Select one mesh in Object mode");
+        bodyEditor.emplace(makeBodyEditor(physicsTarget(scene.objects[selected].name)));
+        finishViewGesture();
+        fingers = {};
+        toolPress.reset();
+        barInput.reset();
+        controlPointer.cancel();
+        windowMenu = false;
+        timelinePanX.reset();
+        rangeDrag.reset();
+        keyDrag.reset();
+        stripMouseFrame.reset();
+        stripPreviewDelta = 0;
+        playing = scrubbing = panning = orbiting = false;
+        redraw = true;
+    };
     auto controlsVisible = [&] {
         return canNavigateViewport() && !keyDrag && !rangeDrag && overlayFonts.hasFont();
     };
@@ -3111,11 +3082,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if(editingPoints()) enabled[2]=false;
         return bitgui::TransformGizmo(pivot,axes,enabled);
     };
+    ResizeFrame resizeFrame;
     auto present = [&](int runFrame) {
         const auto space = bitgui::DisplaySpace::fromWindow(window);
         const int width = space.width, height = space.height;
         if (space.pixelWidth < 1 || space.pixelHeight < 1 || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
             return;
+        auto swap = [&] {
+            resizeFrame.capture(space.pixelWidth, space.pixelHeight);
+            must(SDL_GL_SwapWindow(window));
+        };
         tips.begin();
         bitgui::Tooltips::Binding binding(*overlayFonts.active,tips);
         if (drop) {
@@ -3192,7 +3168,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                               width, height, 0, bitgui::CalloutAnchor::left, width - 16);
             tips.draw(c,width,height);
             renderer.flushHud(c, space);
-            must(SDL_GL_SwapWindow(window));
+            swap();
             return;
         }
         if(pathPreview) {
@@ -3216,7 +3192,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             drawTimelinePlayhead(canvas,scale,local,timelineHeight);
             drawCalloutColumn(canvas,{"Spline preview | Tap view or Esc to return"},width,height,timelineHeight,bitgui::CalloutAnchor::center,width-24);
             tips.draw(canvas,width,height);
-            renderer.flushHud(canvas,space); must(SDL_GL_SwapWindow(window)); return;
+            renderer.flushHud(canvas,space); swap(); return;
         }
         lastRunFrame = runFrame;
         refreshTracks();
@@ -3352,7 +3328,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         drawCalloutColumn(canvas, {cameraLabel, name, "SPLINE POINT | [ ] cycle, M move, Tab finish"},
                                           width, height, displayBar, bitgui::CalloutAnchor::left, columnWidth);
                     } else if (meshEdit) {
-                        const auto count = "VERTEX EDIT | " + std::to_string(meshSelection.size()) + " selected";
+                        const auto count = (scene.objects[selected].skin ? "BIND POSE | " : "VERTEX EDIT | ") + std::to_string(meshSelection.size()) + " selected";
                         drawCalloutColumn(canvas, {cameraLabel, name, count}, width, height, displayBar,
                                           bitgui::CalloutAnchor::left, columnWidth);
                     } else if (!scene.objects[selected].material.empty()) {
@@ -3414,13 +3390,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 }, hudAccent);
         }
         if (hasToolbar())
-            viewportBar(width, height).draw(canvas, editingPoints() || meshEdit || barInput.selecting(), hudAccent, barInput.extending(), showControlLabels,
+            viewportBar(width, height).draw(canvas, viewportSelects(), hudAccent, barInput.extending(), showControlLabels,
                 [](Button b)->Bar::Help {
                     switch(b) {
                     case Button::power: return {{}, "Show or hide controls (Ctrl+T)"};
-                    case Button::mode: return {{}, "Double-tap to switch Pick / Orbit"};
+                    case Button::mode: return {{}, "Hold to use the other mode; double-tap to switch Pick / Orbit"};
                     case Button::shift: return {{}, "Multi-select: Shift-click or tap objects to extend selection"};
-                    case Button::focus: return {{}, "Focus selection (F)"};
+                    case Button::focus: return {{}, "Tap to frame selection (F). Double-tap to deselect all."};
                     case Button::gamepad: return {{}, "Interactive mode (F5 to enter, Esc to exit)"};
                     case Button::save: return {{}, "Save project (Ctrl+S)"};
                     case Button::window: return {{}, "Window and viewport settings"};
@@ -3436,7 +3412,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case Button::pause: case Button::resume: return {{}, "Pause or resume the run (P)"};
                     case Button::previousCamera: return {{}, "Previous camera (<)"};
                     case Button::nextCamera: return {{}, "Next camera (>)"};
-                    case Button::vertexEdit: return {{}, "Edit vertices or spline points (Tab)"};
+                    case Button::vertexEdit: return {{}, "Edit mesh vertices or spline points (Tab). Skinned meshes use their bind pose."};
                     default: return {};
                     }
                 });
@@ -3520,7 +3496,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 #endif
         tips.draw(canvas,width,height);
         flushHud();
-        must(SDL_GL_SwapWindow(window));
+        swap();
     };
     auto enterInteractive = [&](bool recording) {
         closeClip();
@@ -3762,12 +3738,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     // EGL can acquire the resized back buffer on the first swap, including
     // when the saved bounds differ from the hidden window's initial size.
     bool repaintAfterSwap = true;
-#ifndef __ANDROID__
-    LiveResizeWatch resizeWatch(window, [&] {
-        app.captureWindow(window);
-        present(advancePreview());
-    });
-#endif
+    Uint64 resizeSettlesAt = 0;
 
     updateProjectTitle();
     using CursorPtr = std::unique_ptr<SDL_Cursor, decltype(&SDL_DestroyCursor)>;
@@ -4295,7 +4266,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     node = static_cast<int>(object - scene.objects.begin());
                 }
                 if (!navigate([&](Navigation& n) {
-                    return focusView(scene, frame, node, true, n, false, nullptr, true, nullptr, previewAspect());
+                    return focusView(scene, frame, node, true, n, true, nullptr, previewAspect());
                 })) throw std::runtime_error("No geometry to frame");
                 status.clear();
                 redraw = true;
@@ -4372,7 +4343,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 return;
             }
             const auto pixels = framebufferView(space,view);
-            renderer.draw(frame, pixels, meshEdit && selected >= 0 ? RenderPass::vertexDepth : RenderPass::objectIds, nav);
+            renderer.draw(frame, pixels, meshEdit ? RenderPass::vertexDepth : RenderPass::objectIds, nav,
+                          meshEdit ? selected : -1);
             if (meshEdit && selected >= 0) {
                 const auto world = scene.worldPoses(frame);
                 const auto camera = previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height);
@@ -4528,6 +4500,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
             seek(at);
         };
+        auto stripDragDelta = [&](int x) {
+            if (stripSelection < 0 || stripSelection >= static_cast<int>(strips.size())) return 0;
+            const auto& strip = strips[stripSelection];
+            const int delta = TimelineScale(width, last, timelineView).frameAt(x) - *stripMouseFrame;
+            return std::clamp(delta, -strip.first, last - strip.last);
+        };
         auto hitsPlayhead = [&](const TimelineScale& scale, int x) {
             return scale.visible(frame) && std::abs(x - scale.x(frame)) <= playheadSnapPixels;
         };
@@ -4536,8 +4514,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             scrubOffset = hitsPlayhead(scale,x) ? scale.x(frame)-x : 0;
             seek(scale.frameAt(x+scrubOffset));
         };
+        auto timelineAcceptsPointer = [&] {
+            return canNavigateViewport() || (!interactive && editorLayer() == EditorLayer::notes);
+        };
         auto overTimelinePlayhead = [&](int x, int y) {
-            return y >= base && y < bar && (!projectNotes || y < projectNotes->bottom()) &&
+            return timelineAcceptsPointer() && y >= base && y < bar && (!projectNotes || y < projectNotes->bottom()) &&
                 hitsPlayhead(TimelineScale(width, last, timelineView), x);
         };
         auto overMovableRow = [&](int y) {
@@ -4550,7 +4531,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             SDL_GetMouseState(&mouseX, &mouseY);
             const int x = pixelX(mouseX), y = pixelY(mouseY);
             const bool overPlayhead = overTimelinePlayhead(x, y);
-            const bool available = !navigator && !transformMenu && !interactive && !inlineEdit && !transformMode &&
+            const bool available = timelineAcceptsPointer() && !hitControl(x,y,width,height) &&
                                    !rangeDrag && !keyDrag && !timelinePanX && !panning && !orbiting;
             auto* cursor = SDL_GetDefaultCursor();
             if (available) {
@@ -4576,21 +4557,40 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         n.zoom = zoom;
                         return true;
                     }, true);
-                } else if (!meshEdit && !editingPoints() && !barInput.selecting() && (dx || dy)) {
+                } else if (!viewportSelects() && (dx || dy)) {
                     dragView(true, dx, dy, 0, 0);
                 }
             }
         };
+        bool resizePaint = false;
         SDL_Event event;
+        const Uint64 now = SDL_GetTicks();
+        const int paintDelay = resizeSettlesAt > now ? static_cast<int>(resizeSettlesAt - now) : 0;
         int waitMs = drop || pathPreview ? 16 : playing && !interactivePause ? 5 :
-            (redraw ? 0 : (run && !interactivePause && run->needsTick() ? 16 : 100));
+            (redraw ? paintDelay : (run && !interactivePause && run->needsTick() ? 16 : 100));
 #ifdef TOYFIX_WITH_SCHEME
         if (scheme.active()) waitMs = std::min(waitMs, 16);
 #endif
         if (fingers.pendingPair()) waitMs = std::min(waitMs, ViewportGesture::pairWaitMs);
-        if (SDL_WaitEventTimeout(&event, tips.waitTime(waitMs))) {
+        if (SDL_WaitEventTimeout(&event, paintDelay ? waitMs : tips.waitTime(waitMs))) {
             updateInputGeometry();
             do {
+#ifdef __ANDROID__
+                // SDL's Android backend sends QUIT from Activity.onDestroy().
+                // The window token is already invalid for a save dialog.
+                if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_TERMINATING) {
+                    running = false;
+                    break;
+                }
+#endif
+                if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                    fingers = {};
+                    penDown = false;
+                }
+                if (event.type == SDL_EVENT_PEN_DOWN) penDown = true;
+                if (event.type == SDL_EVENT_PEN_UP) penDown = false;
+                if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)
+                    heldModifiers = event.key.mod;
                 redraw |= tips.observe(event,space);
                 if (drop && event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_USER) {
                     try {
@@ -4678,38 +4678,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     continue;
                 }
                 if (bodyEditor) {
-                    BodyEditor::Action action = BodyEditor::Action::stay;
-                    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
-                        action = bodyEditor->key(event.key.key);
-                    else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-                             event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
-                             event.type == SDL_EVENT_MOUSE_MOTION) {
-                        bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
-                        if ((motion ? event.motion.which : event.button.which) != SDL_TOUCH_MOUSEID &&
-                            (motion || event.button.button == SDL_BUTTON_LEFT))
-                            action = bodyEditor->pointer(pixelX(motion ? event.motion.x : event.button.x),
-                                                         pixelY(motion ? event.motion.y : event.button.y),
-                                                         event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
-                                                         event.type == SDL_EVENT_MOUSE_BUTTON_UP);
-                    } else if (event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
-                               event.type == SDL_EVENT_FINGER_UP) {
-                        const auto &finger = event.tfinger;
-                        if (finger.touchID != SDL_MOUSE_TOUCHID && finger.touchID != SDL_PEN_TOUCHID) {
-                            if (event.type == SDL_EVENT_FINGER_DOWN && !bodyFinger)
-                                bodyFinger = finger.fingerID;
-                            if (bodyFinger == finger.fingerID) {
-                                action = bodyEditor->pointer(
-                                    int(finger.x * width), height - 1 - int(finger.y * height),
-                                    event.type == SDL_EVENT_FINGER_DOWN, event.type == SDL_EVENT_FINGER_UP);
-                                if (event.type == SDL_EVENT_FINGER_UP)
-                                    bodyFinger.reset();
-                            }
-                        }
-                    } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
-                               event.type == SDL_EVENT_FINGER_CANCELED) {
-                        bodyFinger.reset();
-                        bodyEditor->cancelPointer();
-                    }
+                    const auto action = bodyEditor->handleInput(event, space);
                     if (action == BodyEditor::Action::apply) {
                         try {
                             applyBody(selected, bodyEditor->draft);
@@ -4719,7 +4688,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         }
                     } else if (action == BodyEditor::Action::cancel)
                         bodyEditor.reset();
-                    if (event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_USER) {
+                    if (action) {
                         redraw = true;
                         continue;
                     }
@@ -4783,6 +4752,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
                 if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !hasToolbar()) {
                     barInput.reset();
+                } else if (event.type == SDL_EVENT_PEN_DOWN || event.type == SDL_EVENT_PEN_UP ||
+                           event.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+                    const bool selecting = barInput.selecting();
+                    barInput.observePen(event);
+                    redraw |= selecting != barInput.selecting();
                 } else if (!gizmoDrag && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
                            event.type == SDL_EVENT_MOUSE_MOTION || (event.type >= SDL_EVENT_FINGER_DOWN &&
                            event.type <= SDL_EVENT_FINGER_CANCELED))) {
@@ -4813,6 +4787,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             try { toolbarCommand(*bottomBar.hit(x, y)); }
                             catch (const std::exception& error) { status = error.what(); }
                             updateInputGeometry();
+                        } else if (*action == Action::clearSelection) {
+                            clearStripSelection();
+                            selectNode(-1, false, false);
                         } else if (*action == Action::focus) {
                             focusSelection();
                         } else if (*action == Action::pick && y >= bar && y < height && x >= 0 && x < width &&
@@ -4854,12 +4831,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         continue;
                     }
                 }
-                if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-                    fingers = {};
-                    penDown = false;
-                }
-                if (event.type == SDL_EVENT_PEN_DOWN) penDown = true;
-                if (event.type == SDL_EVENT_PEN_UP) penDown = false;
 #ifdef __ANDROID__
                 if (event.type == SDL_EVENT_USER && event.user.code == touchSampleComplete) {
                     applyFingerMotion(fingers.flushPair(SDL_GetTicks(), true));
@@ -4867,7 +4838,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
 #endif
                 auto hitGizmo = [&](int x,int y,bool touch) -> std::optional<bitgui::GizmoHandle> {
-                    if (y<bar || windowMenu || !controlsVisible() || fingers.captured() || toolPress ||
+                    if ((barInput.holdingMode() && !viewportSelects()) || y<bar || windowMenu || !controlsVisible() || fingers.captured() || toolPress ||
                         (heldModifiers & (SDL_KMOD_SHIFT|SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))) return {};
                     if (auto shape=selectionGizmo(width,height)) return shape->pick({float(x),float(y)},touch?11.f:6.f);
                     return {};
@@ -4913,15 +4884,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     if (event.type == SDL_EVENT_FINGER_DOWN) {
                         // The modifier finger belongs to the bar. Commit a chorded pick
                         // on contact so lifting the modifier first cannot lose the pick.
-                        if (barInput.holdingMode() && acceptsFinger(x, y)) pickWithTool(x, y);
-                        else fingers.down(id, point, acceptsFinger(x, y));
+                        if (barInput.holdingMode() && viewportSelects() && acceptsFinger(x, y)) pickWithTool(x, y);
+                        else fingers.down(id, point, acceptsFinger(x, y), viewportSelects());
                     } else if (event.type == SDL_EVENT_FINGER_MOTION) {
                         applyFingerMotion(fingers.move(id, point, 8.f, SDL_GetTicks()));
                     } else {
                         if (event.type == SDL_EVENT_FINGER_UP) applyFingerMotion(fingers.flushPair(SDL_GetTicks(), true));
                         const bool captured = fingers.captured();
                         if (fingers.up(id) && event.type == SDL_EVENT_FINGER_UP &&
-                            acceptsFinger(x, y) && (meshEdit || editingPoints() || barInput.selecting())) {
+                            acceptsFinger(x, y) && viewportSelects()) {
                             pickWithTool(x, y);
                         }
                         if (captured && fingers.empty()) finishViewGesture();
@@ -4934,8 +4905,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
 #if defined(__linux__) && !defined(__ANDROID__)
                 if (scenePicker && LinuxScenePicker::handles(event)) {
-                    if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)
-                        heldModifiers = event.key.mod;
                     auto chosen = scenePicker->input(event);
                     if (chosen) {
                         scenePicker.reset();
@@ -4991,7 +4960,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     const int x = pixelX(event.motion.x), y = pixelY(event.motion.y);
                     const int dx = x - std::exchange(toolPress->x, x);
                     const int dy = std::exchange(toolPress->y, y) - y;
-                    if (dx || dy) {
+                    if (!viewportSelects() && (dx || dy)) {
                         dragView(true, dx, dy, 0, 0);
                     }
                     continue;
@@ -5021,7 +4990,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (canNavigateViewport() && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                     event.button.button == SDL_BUTTON_LEFT && !toolPress) {
                     const int x = pixelX(event.button.x), y = pixelY(event.button.y);
-                    if (!meshEdit && !editingPoints() && !barInput.selecting() && y >= bar && !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                    if (!viewportSelects() && y >= bar && !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                         finishViewGesture();
                         toolPress = ToolPress{event.button.which, x, y};
                         continue;
@@ -5054,15 +5023,21 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     break;
                 case SDL_EVENT_WINDOW_MOVED:
                 case SDL_EVENT_WINDOW_RESTORED:
+                    app.captureWindow(window);
+                    redraw = true;
+                    break;
                 case SDL_EVENT_WINDOW_RESIZED:
                     app.captureWindow(window);
                     [[fallthrough]];
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                    resizeSettlesAt = SDL_GetTicks() + 120;
+                    [[fallthrough]];
                 case SDL_EVENT_WINDOW_EXPOSED:
                 case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 #ifdef __ANDROID__
                 case SDL_EVENT_DID_ENTER_FOREGROUND:
 #endif
+                    resizePaint = true;
                     repaintAfterSwap = true;
                     updateInputGeometry();
                     redraw = true;
@@ -5169,14 +5144,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     }
                     break;
                 case SDL_EVENT_KEY_UP:
-                    heldModifiers = event.key.mod;
                     if(keyboardPress && event.key.key==SDLK_RETURN) {
                         keyboardPress=false; if(run)run->release(frame); redraw=true; break;
                     }
                     if (run && run->ruleKey(event.key.key, false, frame)) redraw = true;
                     break;
                 case SDL_EVENT_KEY_DOWN: {
-                    heldModifiers = event.key.mod;
                     if (!event.key.repeat) finishViewGesture();
                     const auto key = event.key.key;
                     if (projectNotes) {
@@ -6312,7 +6285,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         pressedClipRow.reset(); clipDrop.reset(); clipPress.reset(); redraw=true; break;
                     }
                     if(event.button.button==SDL_BUTTON_LEFT && stripMouseFrame) {
-                        moveStrip(stripSelection, TimelineScale(width,last,timelineView).frameAt(pixelX(event.button.x))-*stripMouseFrame);
+                        moveStrip(stripSelection, stripDragDelta(pixelX(event.button.x)));
                         stripMouseFrame.reset(); stripPreviewDelta=0; redraw=true; break;
                     }
                     if(event.button.button==SDL_BUTTON_LEFT && clipKeyDrag) {
@@ -6381,7 +6354,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         redraw=true; break;
                     }
                     if(stripMouseFrame) {
-                        stripPreviewDelta=TimelineScale(width,last,timelineView).frameAt(pixelX(event.motion.x))-*stripMouseFrame;
+                        stripPreviewDelta=stripDragDelta(pixelX(event.motion.x));
                         redraw=true; break;
                     }
                     if (width < 1 || height < 1) break;
@@ -6593,10 +6566,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (running) updateInputGeometry();
             } while (running && SDL_PollEvent(&event));
         }
+        if (barInput.takeFocus(SDL_GetTicksNS()) && canNavigateViewport() && timelineVisible) focusSelection();
         applyFingerMotion(fingers.flushPair(SDL_GetTicks()));
-#ifndef __ANDROID__
-        resizeWatch.rethrowError();
-#endif
         if (!running) break;
 #ifdef TOYFIX_WITH_SCHEME
         scheme.advance();
@@ -6613,6 +6584,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if(pathPreview || drop) redraw=true;
         const int runFrame = advancePreview();
         updateCursor();
+        if (SDL_GetTicks() < resizeSettlesAt) {
+            if (resizePaint && space.pixelWidth > 0 && space.pixelHeight > 0 &&
+                !(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
+                resizeFrame.draw(space.pixelWidth, space.pixelHeight);
+                must(SDL_GL_SwapWindow(window));
+            }
+            continue;
+        }
         if (!redraw && !tips.due()) continue;
         present(runFrame);
         redraw = std::exchange(repaintAfterSwap, false);

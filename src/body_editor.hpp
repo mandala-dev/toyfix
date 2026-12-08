@@ -11,6 +11,10 @@ class BodyEditor {
     std::string error;
     void layout(int width, int height, const Matrix &world, const Camera &camera);
     void draw(bitgui::Canvas &canvas);
+    std::optional<Action> handleInput(const SDL_Event& event, const bitgui::DisplaySpace& space);
+
+  private:
+    std::optional<std::pair<SDL_TouchID, SDL_FingerID>> finger;
     Action key(SDL_Keycode key);
     void cancelPointer() {
         dragAxis = pressed = -1;
@@ -18,7 +22,6 @@ class BodyEditor {
     }
     Action pointer(int x, int y, bool down, bool up);
 
-  private:
     enum class Page { main, body, shape, size, properties, push };
     enum class Field { sizeX, sizeY, sizeZ, friction, bounce, density, pushX, pushY, pushZ };
     struct Row {

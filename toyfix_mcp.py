@@ -129,7 +129,7 @@ TOOLS = {
              {"name": TEXT, "kind": {"type": "string", "enum": ["point", "directional", "spot", "area"]},
               "x": NUMBER, "y": NUMBER, "z": NUMBER, "red": NUMBER, "green": NUMBER, "blue": NUMBER,
               "intensity": NUMBER, "spot_degrees": NUMBER, "area_width": NUMBER, "area_height": NUMBER}),
-        tool("focus_view", "Frame a named mesh and make it the orbit and zoom target. Pass null to frame the whole scene.",
+        tool("focus_view", "Focus a named node at its world-space origin for orbit and zoom. Pass null to frame the whole scene.",
              {"name": OPTIONAL_TEXT}),
         tool("orbit_view", "Orbit the preview by relative yaw and pitch in degrees. Defaults to the scene center until a mesh is focused.",
              {"yaw": {"type": "number"}, "pitch": {"type": "number"}}),

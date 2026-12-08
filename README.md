@@ -58,9 +58,9 @@ the editable project in app-private storage. The editor retains its desktop
 keyboard shortcuts. Select is the default on every device. Click or tap a mesh to pick it.
 The overlapping squares toggle multi-selection, just like holding Shift while picking.
 Double-tap or double-click the mode button beside Power to switch to Orbit or back to Select.
-In Orbit, hold the mode button and tap a mesh with a second finger or stylus for a temporary pick.
+In Select, hold the mode button with a finger and drag the stylus across the viewport to orbit. Lift and reposition the pen for another stroke while holding the button. Release the button to return to Select. On tablets that cancel the finger contact when the pen touches down, the current stroke stays in Orbit until pen-up. Hold the button again for another stroke. In Orbit, hold the mode button and tap a mesh with a second finger or stylus for a temporary pick.
 With one pointer, drag from the mode button onto the mesh and release. Tap the focus brackets in either mode to frame the
-selection, just like **F**. Tap the gamepad at the far right to enter Interactive
+selection, just like **F**. Double-tap or double-click Focus to deselect everything. Tap the gamepad at the far right to enter Interactive
 mode (**F5**). Tap the lit gamepad to return to the editor (**Esc**). **Alt+1** chooses Select and **Alt+2** chooses Orbit. **Alt+arrows**
 rotate in Orbit. In either mode, slide two fingers to pan and pinch to zoom. Hover a mouse or pen over a control for its tooltip. On touch, open **Window > Show control labels** for toolbar captions. **F9**, then **L**, toggles the same setting.
 
@@ -192,7 +192,7 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   or makes an already selected node active. **Shift+click** the active node to
   remove it. When several nodes are selected, all outlines are cyan and only
   the active node glows. Red indicates a group selected on its own.
-- Press **F** to frame the selection and set the orbit and zoom pivot. With
+- Press **F** to center the view and set the orbit and zoom pivot at the selected node's world-space origin. With
   several nodes selected, the pivot is the centroid of their origins. With
   nothing selected, **F** frames the whole scene.
 - Press **V**, then **FR**, **BA**, **TO**, **BO**, **LE**, or **RI** to look
@@ -241,7 +241,7 @@ Press **O**, then **S**, to toggle smooth or flat shading on a selected mesh.
 
 ### Vertex editing
 
-Select a mesh and press **Tab**. Click a vertex, **Shift+click** to add or
+Select a mesh and press **Tab**. Skinned meshes open in their bind pose. Return to Object mode to see the animation deform the edited shape. Click a vertex, **Shift+click** to add or
 remove vertices, or press **A** to select all. Use **M** and **S** with numeric
 entry or a left drag. In the upper-right HUD, tap Snap to toggle it or drag the AA slider to a supported sample count. **F9**, then **A**, chooses the MSAA level for preview and export
 (default 4×, saved in the scene file). **F9**, then **S**, toggles vertex snapping against

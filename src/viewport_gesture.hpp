@@ -28,11 +28,11 @@ public:
     bool empty() const { return points.empty(); }
     bool captured() const { return capture; }
 
-    void down(Contact id, Point point, bool inViewport) {
+    void down(Contact id, Point point, bool inViewport, bool allowTap = true) {
         if (empty()) {
             capture = inViewport;
             origin = point;
-            tap = true;
+            tap = allowTap;
             multiple = false;
         } else {
             multiple = true;
