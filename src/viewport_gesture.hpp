@@ -26,6 +26,7 @@ public:
     };
 
     bool empty() const { return points.empty(); }
+    bool tapPending() const { return tap; }
     bool captured() const { return capture; }
 
     void down(Contact id, Point point, bool inViewport, bool allowTap = true) {

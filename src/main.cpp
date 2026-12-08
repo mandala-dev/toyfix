@@ -2458,7 +2458,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             redraw = true;
             return false;
         }
-        if (!workspace && !SDL_StartTextInput(window)) {
+        if (!workspace && !SDL_HasScreenKeyboardSupport() && !SDL_StartTextInput(window)) {
             status = SDL_GetError();
             redraw = true;
             return false;
@@ -2491,6 +2491,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         navigator.reset();
         redraw = true;
     };
+    auto chooseNode = [&](bool extend) {
+        const int node = navigator->current();
+        if (node < 0) return;
+        const bool group = std::any_of(scene.objects.begin(), scene.objects.end(),
+            [node](const Object& object) { return object.parent == node; });
+        selectNode(node, group, extend);
+        if (!extend) closeNavigator();
+    };
+
     auto rememberNodeSearch = [&] {
         if (navigator->searchQuery().empty()) return;
         lastNodeSearch = navigator->searchQuery();
@@ -2580,7 +2589,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         // Give the replacement run the authored data while keeping the paused run recoverable.
         for (auto& entry : pausedPoses) scene.objects[entry.node].poses.swap(entry.authored);
         try {
-            auto next = makeRun(editFrame, recording);
+            auto next = makeRun(0, recording);
             run = std::move(next);
         } catch (const std::exception& error) {
             for (auto& entry : pausedPoses) scene.objects[entry.node].poses.swap(entry.authored);
@@ -2593,7 +2602,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 #endif
         pausedPoses.clear();
         interactivePause.reset();
-        frame = startFrame = editFrame;
+        frame = startFrame = 0;
         playing = editPlaying;
         start = runStart = Clock::now();
         lastRunFrame = -1;
@@ -2907,10 +2916,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     bitgui::Tooltips tips;
     bool showControlLabels=false;
-    bool windowMenu = false, gizmoSetup = false;
+    using Button = Bar::Button;
+    std::optional<Button> panel;
+    std::vector<MenuItem> panelItems;
+    int panelChoice = 0;
+    bool gizmoSetup = false;
     static std::array<bool,3> gizmoTypes{true,false,false};
     auto toggleControls = [&] {
-        windowMenu = false;
+        panel.reset();
         timelineVisible = !timelineVisible;
         if (!timelineVisible) clearStripSelection();
         scrubbing = false;
@@ -2935,7 +2948,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto canNavigateViewport = [&] {
         return !interactive && editorLayer() == EditorLayer::viewport;
     };
-    using Button = Bar::Button;
     auto hasToolbar = [&] {
         const auto layer = editorLayer();
         return layer == EditorLayer::viewport || layer == EditorLayer::toolbarMenu;
@@ -2970,6 +2982,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (modal || transformMode || interactive) result.clearTools(interactive && !recordingRun() && !modal && !transformMode);
         if (!timelineVisible) return result;
         if (modal) {
+            if (navigator && !files) {
+                result.append(Button::left,true);
+                result.append(Button::up);
+                result.append(Button::down);
+                result.append(Button::right);
+                result.append(Button::accept,true,navigator->current() >= 0);
+            }
             result.append(Button::cancel,true);
         } else if (transformMode) {
             for (auto [button,axis] : {std::pair{Button::axisX,'x'}, {Button::axisY,'y'}, {Button::axisZ,'z'}})
@@ -2986,39 +3005,29 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
         } else if (timelineVisible) {
             const bool dirty = isDirty();
-            result.append(Button::save, true, dirty, dirty);
-            result.append(Button::window, false, true, windowMenu);
-            if (result.availableSlots() >= 3) {
-                result.append(Button::vertexEdit, true, canEditVertices(), meshEdit || editingPoints());
-                result.append(Button::deleteObject, false, selected >= 0 && !meshEdit && editStrip < 0 && !scene.previewClip && !previewSkin);
-            }
-            const bool cameras=result.availableSlots()>=6;
-            const int reserved=cameras?6:3; // Camera trio, Key/Bake and More.
-            if (result.availableSlots() >= reserved+5) {
-                result.append(Button::move,true,canTransform(false));
-                result.append(Button::rotate,false,canTransform(true));
-                result.append(Button::scale,false,canTransform(false) && !editingPoints());
-            } else if (result.availableSlots() > reserved)
-                result.append(Button::transform,true,canTransform(false));
-            if (result.availableSlots() >= reserved+2) {
-                result.append(Button::undo,true,history.canUndo());
-                result.append(Button::redo,false,history.canRedo());
-            }
-            if(cameras) {
-                bool any=std::any_of(scene.objects.begin(),scene.objects.end(),[](const auto& o){return o.isCamera();});
-                result.append(Button::previousCamera,true,any);
-                result.append(Button::cameraLabel);
-                result.append(Button::nextCamera,false,any);
-            }
-            if(result.availableSlots()>=3) {
-                result.append(Button::keyPose,true,selected>=0 && !meshEdit);
-                result.append(Button::bake);
-            }
-            result.append(Button::more,true);
+            result.append(Button::project, true, true, panel == Button::project);
+            result.append(Button::save, false, dirty, dirty);
+            result.append(Button::window, false, true, panel == Button::window);
+            result.append(Button::object, true, true, panel == Button::object);
+            result.append(Button::vertexEdit, false, canEditVertices(), meshEdit || editingPoints());
+            result.append(Button::deleteObject, false, selected >= 0 && !meshEdit && editStrip < 0 && !scene.previewClip && !previewSkin);
+            result.append(Button::physics, true, selected >= 0 && !meshEdit && editStrip < 0, panel == Button::physics);
+            result.append(Button::recording, false, true, panel == Button::recording);
+            result.append(Button::move,true,canTransform(false));
+            result.append(Button::rotate,false,canTransform(true));
+            result.append(Button::scale,false,canTransform(false) && !editingPoints());
+            result.append(Button::undo,true,history.canUndo());
+            result.append(Button::redo,false,history.canRedo());
+            const bool cameras = std::any_of(scene.objects.begin(),scene.objects.end(),[](const auto& o){return o.isCamera();});
+            result.append(Button::previousCamera,true,cameras);
+            result.append(Button::cameraLabel);
+            result.append(Button::nextCamera,false,cameras);
+            result.append(Button::keyPose,true,selected>=0 && !meshEdit);
+            result.append(Button::bake);
         }
         return result;
     };
-    enum class SettingControl { snap, aa, setup, labels, scale, rotate, move, back };
+    enum class SettingControl { snap, aa, setup, labels, scale, rotate, move, back, physics, firstItem };
     bitgui::HudControlPointer<SettingControl> controlPointer;
     auto openPhysics = [&] {
         if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
@@ -3029,7 +3038,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         toolPress.reset();
         barInput.reset();
         controlPointer.cancel();
-        windowMenu = false;
+        panel.reset();
         timelinePanX.reset();
         rangeDrag.reset();
         keyDrag.reset();
@@ -3045,14 +3054,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         const int row = std::max(48, overlayFonts.active->font().ascent + overlayFonts.active->font().descent + 14);
         return bitgui::HudControl(viewportBar(width,height).pullUpRow(Button::window,180,row,gizmoSetup ? int(control)-int(SettingControl::scale) : int(control)));
     };
+    auto panelRow = [&](int index, int width, int height) {
+        const auto bar = viewportBar(width,height);
+        return bitgui::HudControl(bar.pullUpRow(*panel, 224, 48, int(panelItems.size()) - 1 - index));
+    };
     auto hitControl = [&](int x, int y, int width, int height) -> std::optional<SettingControl> {
-        if (windowMenu && timelineVisible && controlsVisible()) {
+        if (timelineVisible && controlsVisible() && selected >= 0 && bodyBadgeNode == selected && bodyBadge.contains(x,y))
+            return SettingControl::physics;
+        if (panel == Button::window && timelineVisible && controlsVisible()) {
             const int first = int(gizmoSetup ? SettingControl::scale : SettingControl::snap);
             const int last = int(gizmoSetup ? SettingControl::back : SettingControl::labels);
             for (int i = first; i <= last; ++i) {
                 auto id = static_cast<SettingControl>(i);
                 if (widget(id,width,height).contains(x,y)) return id;
             }
+        }
+        if (panel && panel != Button::window && timelineVisible && controlsVisible()) {
+            for (int i = 0; i < int(panelItems.size()); ++i)
+                if (panelRow(i,width,height).contains(x,y)) return SettingControl(int(SettingControl::firstItem) + i);
         }
         return {};
     };
@@ -3313,6 +3332,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                               selected, poseMode);
             drawTimelinePlayhead(canvas, scale, frame, displayBar);
             canvas.setVerticalOrigin(0);
+            bodyBadge = {};
             if(inlineEdit) tips.begin();
             if ((timelineVisible || inlineEdit) && overlayFonts.hasFont()) {
                 const int columnWidth = std::max(0, (width - 60) / 2);
@@ -3324,22 +3344,46 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         drawCalloutColumn(canvas, {cameraLabel, name}, width, height,
                                           base + displayBar, bitgui::CalloutAnchor::left, columnWidth,
                                           bitgui::CalloutCaret{prefix.size() + inlineEdit->caret, 1});
-                    } else if (editingPoints()) {
-                        drawCalloutColumn(canvas, {cameraLabel, name, "SPLINE POINT | [ ] cycle, M move, Tab finish"},
-                                          width, height, displayBar, bitgui::CalloutAnchor::left, columnWidth);
-                    } else if (meshEdit) {
-                        const auto count = (scene.objects[selected].skin ? "BIND POSE | " : "VERTEX EDIT | ") + std::to_string(meshSelection.size()) + " selected";
-                        drawCalloutColumn(canvas, {cameraLabel, name, count}, width, height, displayBar,
-                                          bitgui::CalloutAnchor::left, columnWidth);
-                    } else if (!scene.objects[selected].material.empty()) {
-                        const auto& material = scene.objects[selected].material;
-                        const auto uses = scene.materialUseCount(material);
-                        const auto label = material + " | " + std::to_string(uses) + (uses == 1 ? " mesh" : " meshes");
-                        drawCalloutColumn(canvas, {cameraLabel, name, label}, width, height, displayBar,
-                                          bitgui::CalloutAnchor::left, columnWidth);
                     } else {
-                        drawCalloutColumn(canvas, {cameraLabel, name}, width, height, displayBar,
-                                          bitgui::CalloutAnchor::left, columnWidth);
+                        std::string detail;
+                        if (editingPoints()) detail = "SPLINE POINT | [ ] cycle, M move, Tab finish";
+                        else if (meshEdit)
+                            detail = (scene.objects[selected].skin ? "BIND POSE | " : "VERTEX EDIT | ") +
+                                     std::to_string(meshSelection.size()) + " selected";
+                        else if (!scene.objects[selected].material.empty()) {
+                            const auto& material = scene.objects[selected].material;
+                            const auto uses = scene.materialUseCount(material);
+                            detail = material + " | " + std::to_string(uses) + (uses == 1 ? " mesh" : " meshes");
+                        }
+                        bitgui::CalloutRow row;
+                        using Lines = std::initializer_list<std::string_view>;
+                        drawCalloutColumn(canvas, detail.empty() ? Lines{cameraLabel,name} : Lines{cameraLabel,name,detail},
+                                          width,height,base+displayBar,bitgui::CalloutAnchor::left,columnWidth,
+                                          std::nullopt,true,12,&row);
+                        if (row.width && controlsVisible() && !meshEdit && secondarySelection.empty() &&
+                            !scene.objects[selected].batches.empty() && !scene.previewClip && editStrip < 0) {
+                            if (bodyBadgeNode != selected || bodyBadgeText.empty()) {
+                                bodyBadgeNode = selected;
+                                try {
+                                    const auto settings = makeBodyEditor(selected).draft;
+                                    bodyBadgeText =
+                                        settings.body == "none"
+                                            ? "Physics"
+                                            : settings.body + " | " +
+                                                  std::array<std::string, 5>{"Box", "Sphere", "Capsule", "Cylinder",
+                                                                             "Plane"}[int(settings.shape)];
+                                } catch (const std::exception &) {
+                                    bodyBadgeText = "Physics";
+                                }
+                            }
+                            if (!detail.empty()) row.y += row.height;
+                            const int x = row.x + row.width + 4;
+                            int buttonWidth = 32;
+                            for (char ch : bodyBadgeText)
+                                if (const auto* glyph = canvas.font().find(ch)) buttonWidth += glyph->advance;
+                            bodyBadge = {x, row.y + row.height/2 - 16, std::min(buttonWidth,width-x-4), 32};
+                            bitgui::HudControl(bodyBadge).disclosure(canvas,bodyBadgeText,"Edit physics body (O, B)");
+                        } else bodyBadgeNode = -1;
                     }
                 } else drawCalloutColumn(canvas, {cameraLabel}, width, height, base + displayBar, bitgui::CalloutAnchor::left, columnWidth);
             }
@@ -3399,6 +3443,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case Button::focus: return {{}, "Tap to frame selection (F). Double-tap to deselect all."};
                     case Button::gamepad: return {{}, "Interactive mode (F5 to enter, Esc to exit)"};
                     case Button::save: return {{}, "Save project (Ctrl+S)"};
+                    case Button::project: return {{}, "New, open or save a project"};
+                    case Button::object: return {{}, "Add, rename or find a scene node"};
+                    case Button::physics: return {{}, "Body settings and release cues"};
+                    case Button::recording: return {{}, "Choose recording targets or record an Interactive take"};
                     case Button::window: return {{}, "Window and viewport settings"};
                     case Button::move: return {{}, "Move selection (M)"};
                     case Button::rotate: return {{}, "Rotate selection (R)"};
@@ -3416,7 +3464,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     default: return {};
                     }
                 });
-        if (windowMenu && timelineVisible && controlsVisible()) {
+        if (panel == Button::window && timelineVisible && controlsVisible()) {
             if (gizmoSetup) {
                 widget(SettingControl::back,width,height).button(canvas,"< Window");
                 widget(SettingControl::move,width,height).toggle(canvas,"Move",gizmoTypes[0]);
@@ -3431,6 +3479,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 widget(SettingControl::aa,width,height).slider(canvas,"AA "+sampleLabel(app.msaaSamples),int(index),int(levels.size()),"Adjust antialiasing (F9, A)");
             }
         }
+        if (panel && panel != Button::window && timelineVisible && controlsVisible()) {
+            for (int i = 0; i < int(panelItems.size()); ++i)
+                panelRow(i,width,height).choice(canvas,panelItems[i].first,i == panelChoice);
+        }
         if (timelineVisible && hasToolbar() && overlayFonts.hasFont()) {
             if (!status.empty())
                 drawCalloutColumn(canvas,{status},width,height,0,bitgui::CalloutAnchor::right,width/2);
@@ -3439,37 +3491,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 drawCalloutColumn(canvas,{schemeStatus},width,height,0,bitgui::CalloutAnchor::right,width/2);
 #endif
         }
-        bodyBadge = {};
-        if (!bodyEditor && canNavigateViewport() && timelineVisible && !meshEdit && selected >= 0 &&
-            secondarySelection.empty() && !scene.objects[selected].batches.empty() && !scene.previewClip &&
-            editStrip < 0) {
-            const auto &node = scene.objects[selected];
-            if (bodyBadgeNode != selected || bodyBadgeText.empty()) {
-                bodyBadgeNode = selected;
-                try {
-                    const auto settings = makeBodyEditor(selected).draft;
-                    bodyBadgeText =
-                        settings.body == "none"
-                            ? "Physics +"
-                            : settings.body + " | " +
-                                  std::array<std::string, 5>{"Box", "Sphere", "Capsule", "Cylinder",
-                                                             "Plane"}[int(settings.shape)];
-                } catch (const std::exception &) {
-                    bodyBadgeText = "Physics";
-                }
-            }
-            auto cam = previewCamera(scene, frame, displayNavigation, float(width) / height);
-            auto m = compose(cam.projection, compose(cam.view, scene.worldPoses(frame)[selected]));
-            if (auto at = projectMeshPoint({}, m, {0, 0, width, height})) {
-                int w = std::min(width, 16 + 8 * int(bodyBadgeText.size()));
-                int y = std::clamp(int(at->y) + 36, 0, std::max(0, height - 30));
-                if (y > base + displayBar) {
-                    bodyBadge = {std::clamp(int(at->x) + 40, 0, width - w), y, w, 30};
-                    bitgui::HudControl(bodyBadge).button(canvas, bodyBadgeText);
-                }
-            }
-        } else
-            bodyBadgeNode = -1;
         if (bodyEditor) {
             const auto cam = previewCamera(scene, frame, displayNavigation, float(width) / height);
             bodyEditor->layout(width, height, scene.worldPoses(frame).at(selected), cam);
@@ -3508,7 +3529,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             loadRecordSet();
             if (candidates.resolve(scene.recordSet).empty()) { openRecordHud(); return; }
         }
-        run = makeRun(frame, recording);
+        run = makeRun(0, recording);
         scene.previewKey.reset();
         poseMode = false;
         selectedKeys.clear();
@@ -3516,6 +3537,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         lastRunFrame = -1;
         editFrame = frame;
         editPlaying = playing;
+        frame = startFrame = 0;
+        start = runStart;
         editNavigation = nav;
         editSelection = selected;
         editGroup = groupSelected;
@@ -3541,15 +3564,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto barTransform = [&](SDL_Keycode key) {
         beginEditorTransform(key);
         confirmBarTransform = transformMode != 0;
-    };
-    auto transformChoices = [&] {
-        std::vector<MenuItem> items;
-        if (canTransform(false)) {
-            items.emplace_back("Move",[&]{ barTransform(SDLK_M); });
-            if (canTransform(true)) items.emplace_back("Rotate",[&]{ barTransform(SDLK_R); });
-            if (!editingPoints()) items.emplace_back("Scale",[&]{ barTransform(SDLK_S); });
-        }
-        return items;
     };
     auto keyFromBar = [&] {
         if(poseClipOpen()) setKey();
@@ -3605,13 +3619,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         bakePair(); bakeRange=scene.renderRange; trackLocation=trackRotation=true;
         playing=false; showBakeMenu();
     };
-    auto projectMenu = [&] {
-        openToolbarMenu("Project", {
-            {"New",[&]{ switchDocument({{},false,true}); }},
-            {"Open",[&]{ chooseFile(window,false); }},
-            {"Save As",[&]{ requestSave(true); }}
-        });
-    };
     auto releaseMenu = [&] {
         if (selected < 0 || secondarySelection.size() > 1 || meshEdit || editStrip >= 0)
             throw std::runtime_error("Select a target, or a target and a contact object");
@@ -3663,53 +3670,66 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         openToolbarMenu("Auto Ragdoll", std::move(items));
     };
-    auto moreMenu = [&] {
-        std::vector<MenuItem> items;
-        if (!meshEdit) items.emplace_back("Add object",openAddMenu);
-        if (selected>=0 && !meshEdit && !scene.objects[selected].batches.empty()) items.emplace_back("Physics",openPhysics);
-        if(selected>=0 && !meshEdit && editStrip<0){
-            if(scene.objects[selected].skin && secondarySelection.empty())items.emplace_back("Auto Ragdoll",ragdollMenu);
-            items.emplace_back("Release cue",releaseMenu);
+    auto togglePanel = [&](Button button) {
+        if (panel == button) { panel.reset(); return; }
+        panelItems.clear();
+        panelChoice = 0;
+        gizmoSetup = false;
+        switch (button) {
+        case Button::project:
+            panelItems = {{"New", [&]{ switchDocument({{},false,true}); }},
+                          {"Open", [&]{ chooseFile(window,false); }},
+                          {"Save As", [&]{ requestSave(true); }}};
+            break;
+        case Button::object:
+            if (!meshEdit) panelItems.emplace_back("Add object",openAddMenu);
+            if (selected >= 0) panelItems.emplace_back("Rename object", [&]{
+                startInlineEdit(EditTarget::name, scene.objects[selected].name);
+            });
+            panelItems.emplace_back("Scene navigator",[&]{ openNavigator(); });
+            break;
+        case Button::physics:
+            if (!scene.objects[selected].batches.empty() && secondarySelection.empty())
+                panelItems.emplace_back("Body settings",openPhysics);
+            panelItems.emplace_back("Release cue",releaseMenu);
+            if (scene.objects[selected].skin && secondarySelection.empty())
+                panelItems.emplace_back("Auto Ragdoll",ragdollMenu);
+            break;
+        case Button::recording:
+            panelItems = {{"Recording set",openRecordHud},
+                          {"Record Interactive take",[&]{ enterInteractive(true); }}};
+            break;
+        default: break;
         }
-        items.emplace_back("Scene navigator",[&]{ openNavigator(); });
-        items.emplace_back("Project",projectMenu);
-        const auto space = bitgui::DisplaySpace::fromWindow(window);
-        const auto layout = viewportBar(space.width,space.height);
-        if (!layout.contains(Button::vertexEdit) && canEditVertices())
-            items.emplace_back(meshEdit || editingPoints() ? "Object mode" : "Edit points", toggleVertexMode);
-        if (!layout.contains(Button::deleteObject) && selected >= 0 && !meshEdit && !scene.previewClip && !previewSkin)
-            items.emplace_back("Delete selection", deleteSelected);
-        if (!layout.contains(Button::transform) && !layout.contains(Button::move) && canTransform(false))
-            items.emplace_back("Transform",[&]{ openToolbarMenu("Transform",transformChoices()); });
-        if (!layout.contains(Button::undo) && history.canUndo()) items.emplace_back("Undo",[&]{ stepHistory(false); });
-        if (!layout.contains(Button::redo) && history.canRedo()) items.emplace_back("Redo",[&]{ stepHistory(true); });
-        if(!layout.contains(Button::previousCamera)) {
-            items.emplace_back("Previous camera",[&]{cycleCamera(false);});
-            items.emplace_back("Next camera",[&]{cycleCamera(true);});
-        }
-        if(!layout.contains(Button::keyPose)) items.emplace_back("Key frame",keyFromBar);
-        if(!layout.contains(Button::bake)) items.emplace_back("Bake spline",openBake);
-        items.emplace_back("Recording set",openRecordHud);
-        items.emplace_back("Record Interactive take",[&]{ enterInteractive(true); });
-        openToolbarMenu("More",std::move(items));
+        panel = button;
+    };
+    auto activatePanelItem = [&](int index) {
+        panel.reset();
+        try { panelItems.at(index).second(); }
+        catch (const std::exception& e) { status = e.what(); }
+        redraw = true;
     };
     auto toolbarCommand = [&](Button button) {
         switch (button) {
-        case Button::window: gizmoSetup=false; windowMenu = !windowMenu; break;
+        case Button::window: case Button::project: case Button::object:
+        case Button::physics: case Button::recording: togglePanel(button); break;
         case Button::save: requestSave(false); break;
         case Button::vertexEdit: toggleVertexMode(); break;
         case Button::deleteObject: deleteSelected(); break;
         case Button::move: barTransform(SDLK_M); break;
         case Button::rotate: barTransform(SDLK_R); break;
         case Button::scale: barTransform(SDLK_S); break;
-        case Button::transform: openToolbarMenu("Transform",transformChoices()); break;
         case Button::undo: stepHistory(false); break;
         case Button::redo: stepHistory(true); break;
-        case Button::more: moreMenu(); break;
         case Button::axisX: case Button::axisY: case Button::axisZ:
             rotationAxis = button==Button::axisX ? 'x' : button==Button::axisY ? 'y' : 'z';
             transformPrompt(); break;
-        case Button::accept: confirmTransform(true); break;
+        case Button::left: case Button::right: navigator->branch(activeTree(), button == Button::right); break;
+        case Button::up: case Button::down: navigator->move(button == Button::up ? -1 : 1); break;
+        case Button::accept:
+            if (navigator) chooseNode(false);
+            else confirmTransform(true);
+            break;
         case Button::cancel:
             if (navigator) closeNavigator();
             else if (recordHud) finishRecordHud(false);
@@ -4542,8 +4562,27 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             if (SDL_GetCursor() != cursor) SDL_SetCursor(cursor);
         };
 
+        auto runTouchNavigation = [&] {
+            return interactive && options.mouseCamera && editorLayer() == EditorLayer::viewport;
+        };
+        auto pressRunObject = [&](int x, int y) {
+            renderer.draw(frame, framebufferView(space,view), RenderPass::objectIds, nav, -1, 0, false, nullptr, 0,
+                          &run->localOffsets, {}, nullptr, nullptr, false, run->skinOverride());
+            const int picked = Renderer::readObjectId(space.framebufferX(x), space.framebufferY(y));
+            if (interactivePause) {
+                if (picked >= 0 && run->canRepose(static_cast<size_t>(picked)))
+                    selectNode(picked, false, false);
+                else selectNode(-1, false, false);
+            } else if (picked >= 0) {
+                try {
+                    if (run->press(static_cast<size_t>(picked), frame, playing)) playing = false;
+                } catch (const std::exception& error) {
+                    status = error.what();
+                }
+            }
+        };
         auto applyFingerMotion = [&](const std::optional<ViewportGesture::Motion>& motion) {
-            if (motion && canNavigateViewport() && !penDown) {
+            if (motion && (canNavigateViewport() || runTouchNavigation()) && !penDown) {
                 const float dx = motion->to.x - motion->from.x;
                 const float dy = motion->to.y - motion->from.y;
                 if (!motion->orbit) {
@@ -4557,7 +4596,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         n.zoom = zoom;
                         return true;
                     }, true);
-                } else if (!viewportSelects() && (dx || dy)) {
+                } else if ((interactive ? !fingers.tapPending() : !viewportSelects()) && (dx || dy)) {
                     dragView(true, dx, dy, 0, 0);
                 }
             }
@@ -4693,23 +4732,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         continue;
                     }
                 }
-                if ((event.type == SDL_EVENT_FINGER_DOWN ||
-                     (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT &&
-                      event.button.which != SDL_TOUCH_MOUSEID)) &&
-                    bodyBadgeNode == selected && canNavigateViewport()) {
-                    bool finger = event.type == SDL_EVENT_FINGER_DOWN;
-                    int x = finger ? int(event.tfinger.x * width) : pixelX(event.button.x);
-                    int y = finger ? height - 1 - int(event.tfinger.y * height) : pixelY(event.button.y);
-                    if (bodyBadge.contains(x, y)) {
-                        try {
-                            openPhysics();
-                        } catch (const std::exception &e) {
-                            status = e.what();
-                            redraw = true;
-                        }
-                        continue;
-                    }
-                }
                 if(pathPreview) {
                     const bool down=event.type==SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button==SDL_BUTTON_LEFT;
                     const bool motion=event.type==SDL_EVENT_MOUSE_MOTION && (event.motion.state&SDL_BUTTON_LMASK);
@@ -4731,13 +4753,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     if(event.type>=SDL_EVENT_KEY_DOWN && event.type<SDL_EVENT_USER) continue;
                 }
                 expireWheelGesture();
-                if (windowMenu && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !controlsVisible())) {
-                    windowMenu = false;
+                if (panel && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !controlsVisible() || !viewportBar(width,height).contains(*panel))) {
+                    panel.reset();
                     redraw = true;
                 }
                 if (gizmoDrag && (event.type==SDL_EVENT_WINDOW_FOCUS_LOST ||
                     (event.type==SDL_EVENT_FINGER_CANCELED && gizmoPointer==SDL_TOUCH_MOUSEID))) endTransform(false);
-                if (windowMenu && gizmoSetup && event.type==SDL_EVENT_KEY_DOWN) {
+                if (panel == Button::window && gizmoSetup && event.type==SDL_EVENT_KEY_DOWN) {
                     const auto key = event.key.key;
                     if (key == SDLK_M || key == SDLK_R || key == SDLK_S) {
                         auto& enabled = gizmoTypes[key == SDLK_M ? 0 : key == SDLK_R ? 1 : 2];
@@ -4745,8 +4767,33 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         redraw=true; continue;
                     }
                 }
-                if (windowMenu && event.type == SDL_EVENT_KEY_DOWN) {
-                    windowMenu = false;
+                if (panel && event.type == SDL_EVENT_KEY_DOWN) {
+                    if (panel != Button::window) {
+                        if (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT) {
+                            constexpr Button sections[]{Button::project, Button::object, Button::physics, Button::recording};
+                            int index = int(std::find(std::begin(sections), std::end(sections), *panel) - sections);
+                            const auto bar = viewportBar(width,height);
+                            do {
+                                index = (index + (event.key.key == SDLK_LEFT ? 3 : 1)) % 4;
+                                const auto bounds = bar.pullUpRow(sections[index],1,1,0);
+                                if (bar.hit(bounds.x,0) == sections[index]) break;
+                            } while (sections[index] != *panel);
+                            if (sections[index] != *panel) togglePanel(sections[index]);
+                            redraw = true;
+                            continue;
+                        }
+                        const int count = int(panelItems.size());
+                        if (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN) {
+                            panelChoice = (panelChoice + (event.key.key == SDLK_UP ? count-1 : 1)) % count;
+                            redraw = true;
+                            continue;
+                        }
+                        if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
+                            if (!event.key.repeat) activatePanelItem(panelChoice);
+                            continue;
+                        }
+                    }
+                    panel.reset();
                     redraw = true;
                     if (event.key.key == SDLK_ESCAPE) continue;
                 }
@@ -4762,12 +4809,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                            event.type <= SDL_EVENT_FINGER_CANCELED))) {
                     int x = 0, y = 0;
                     const auto bottomBar = viewportBar(width, height);
-                    if (windowMenu && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_FINGER_DOWN)) {
+                    if (panel && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_FINGER_DOWN)) {
                         const bool touch = event.type == SDL_EVENT_FINGER_DOWN;
                         const int px = touch ? int(event.tfinger.x * width) : pixelX(event.button.x);
                         const int py = touch ? height - 1 - int(event.tfinger.y * height) : pixelY(event.button.y);
-                        if (!hitControl(px,py,width,height) && bottomBar.hit(px,py) != Button::window) {
-                            windowMenu = false;
+                        if (!hitControl(px,py,width,height) && bottomBar.hit(px,py) != panel) {
+                            panel.reset();
                             redraw = true;
                         }
                     }
@@ -4809,13 +4856,20 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     auto hit = motion ? std::nullopt : hitControl(x,y,width,height);
                     if (fingers.captured() || toolPress) hit.reset();
                     if (auto action = controlPointer.update(event,hit)) {
-                        if (action->target == SettingControl::aa) {
+                        if (action->target >= SettingControl::firstItem) {
+                            if (action->activate && panel && panel != Button::window)
+                                activatePanelItem(int(action->target) - int(SettingControl::firstItem));
+                        } else if (action->target == SettingControl::aa) {
                             const auto& levels = renderer.msaa.supported();
                             const auto slider = widget(SettingControl::aa,width,height);
                             const int samples = levels[slider.sliderIndex(x,int(levels.size()))];
                             if (samples != app.msaaSamples) setSamples(samples);
                         } else if (action->activate) {
                             switch(action->target) {
+                            case SettingControl::physics:
+                                try { openPhysics(); }
+                                catch (const std::exception& e) { status = e.what(); }
+                                break;
                             case SettingControl::snap: toggleSnap(); break;
                             case SettingControl::labels: showControlLabels=!showControlLabels; break;
                             case SettingControl::setup: gizmoSetup=true; break;
@@ -4838,7 +4892,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
 #endif
                 auto hitGizmo = [&](int x,int y,bool touch) -> std::optional<bitgui::GizmoHandle> {
-                    if ((barInput.holdingMode() && !viewportSelects()) || y<bar || windowMenu || !controlsVisible() || fingers.captured() || toolPress ||
+                    if ((barInput.holdingMode() && !viewportSelects()) || y<bar || panel || !controlsVisible() || fingers.captured() || toolPress ||
                         (heldModifiers & (SDL_KMOD_SHIFT|SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))) return {};
                     if (auto shape=selectionGizmo(width,height)) return shape->pick({float(x),float(y)},touch?11.f:6.f);
                     return {};
@@ -4862,7 +4916,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     ((event.type==SDL_EVENT_MOUSE_BUTTON_DOWN || event.type==SDL_EVENT_MOUSE_BUTTON_UP) &&
                      event.button.which!=gizmoPointer))) continue;
                 const auto acceptsFinger = [&](int x, int y) {
-                    return canNavigateViewport() && !toolPress && !penDown && !controlPointer.active() && !hitControl(x,y,width,height) && y >= bar && !hitGizmo(x,y,true) &&
+                    return (canNavigateViewport() || runTouchNavigation()) && !toolPress && !penDown && !controlPointer.active() && !hitControl(x,y,width,height) && y >= bar && !hitGizmo(x,y,true) &&
                            !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
                 };
                 // SDL also sends mouse events for the first finger. Keep those
@@ -4885,15 +4939,21 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         // The modifier finger belongs to the bar. Commit a chorded pick
                         // on contact so lifting the modifier first cannot lose the pick.
                         if (barInput.holdingMode() && viewportSelects() && acceptsFinger(x, y)) pickWithTool(x, y);
-                        else fingers.down(id, point, acceptsFinger(x, y), viewportSelects());
+                        else fingers.down(id, point, acceptsFinger(x, y), interactive || viewportSelects());
                     } else if (event.type == SDL_EVENT_FINGER_MOTION) {
                         applyFingerMotion(fingers.move(id, point, 8.f, SDL_GetTicks()));
                     } else {
                         if (event.type == SDL_EVENT_FINGER_UP) applyFingerMotion(fingers.flushPair(SDL_GetTicks(), true));
                         const bool captured = fingers.captured();
                         if (fingers.up(id) && event.type == SDL_EVENT_FINGER_UP &&
-                            acceptsFinger(x, y) && viewportSelects()) {
-                            pickWithTool(x, y);
+                            acceptsFinger(x, y) && (interactive || viewportSelects())) {
+                            if (interactive) {
+                                if (run && x >= view.x && x < view.x+view.width && y >= view.y && y < view.y+view.height) {
+                                    pressRunObject(x,y);
+                                    run->release(frame);
+                                    redraw=true;
+                                }
+                            } else pickWithTool(x, y);
                         }
                         if (captured && fingers.empty()) finishViewGesture();
                     }
@@ -5233,13 +5293,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 if (key != SDLK_SPACE && !event.key.repeat) chooseWorkspaceItem(false);
                                 break;
                             }
-                            const bool extend = key == SDLK_SPACE;
-                            const int node = navigator->current();
-                            if (node < 0 || event.key.repeat) break;
-                            const bool group = std::any_of(scene.objects.begin(), scene.objects.end(),
-                                [node](const Object& object) { return object.parent == node; });
-                            selectNode(node, group, extend);
-                            if (!extend) closeNavigator();
+                            if (!event.key.repeat) chooseNode(key == SDLK_SPACE);
                             break;
                         }
                         }
@@ -5454,7 +5508,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         redraw = true;
                         if (key == SDLK_L && !shortcutMods) { showControlLabels=!showControlLabels; break; }
                         if (key == SDLK_G && !shortcutMods) {
-                            timelineVisible=windowMenu=gizmoSetup=true;
+                            timelineVisible=gizmoSetup=true;
+                            panel=Button::window;
                             status="Gizmos | M move, R rotate, S scale";
                             break;
                         }
@@ -5646,7 +5701,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         break;
                     }
                     if (key==SDLK_APPLICATION && !shortcutMods && !transformMode && !event.key.repeat) {
-                        moreMenu(); break;
+                        timelineVisible = true;
+                        togglePanel(Button::project);
+                        redraw = true;
+                        break;
                     }
                     if (objectKeys) {
                         if (event.key.repeat) break;
@@ -5962,6 +6020,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     break;
                 }
                 case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+                    if (navigator && !files && event.button.button == SDL_BUTTON_LEFT) {
+                        const int x = pixelX(event.button.x), y = pixelY(event.button.y);
+                        if (navigator->overPrompt(x,y)) SDL_StartTextInput(window);
+                        else if (navigator->pick(x,y) && event.button.clicks >= 2) chooseNode(false);
+                        redraw = true;
+                        break;
+                    }
                     if (files && navigator) {
                         const int x = pixelX(event.button.x), y = pixelY(event.button.y);
                         if (event.button.button == SDL_BUTTON_LEFT && navigator->overPrompt(x, y)) {
@@ -6031,20 +6096,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                     const auto hit = ray ? run->raycast(ray->first, ray->second) : std::nullopt;
                                     status = hit ? "Ray: " + scene.objects[*hit].name : "Ray: miss";
                                 } else {
-                                    renderer.draw(frame, framebufferView(space,targetView), RenderPass::objectIds, nav, -1, 0, false, nullptr, 0,
-                                                  &run->localOffsets, {}, nullptr, nullptr, false, run->skinOverride());
-                                    const int picked = Renderer::readObjectId(space.framebufferX(x), space.framebufferY(y));
-                                    if (interactivePause) {
-                                        if (picked >= 0 && run->canRepose(static_cast<size_t>(picked)))
-                                            selectNode(picked, false, false);
-                                        else selectNode(-1, false, false);
-                                    } else if (picked >= 0) {
-                                        try {
-                                            if (run->press(static_cast<size_t>(picked), frame, playing)) playing = false;
-                                        } catch (const std::exception& error) {
-                                            status = error.what();
-                                        }
-                                    }
+                                    pressRunObject(x,y);
                                 }
                                 redraw = true;
                             }
