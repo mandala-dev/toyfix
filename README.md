@@ -11,8 +11,8 @@ See the [development roadmap](docs/roadmap.html) for the planned native scene cr
 
 ## Releases and license
 
-[Download ToyFix 0.5 for Linux or Windows](https://github.com/mandala-dev/toyfix/releases/tag/v0.5).
-Desktop releases advance in tenths (0.5, 0.6, 0.7). ToyFix's original software is
+[Download ToyFix 0.7 for Linux or Windows](https://github.com/mandala-dev/toyfix/releases/tag/v0.7).
+ToyFix's original software is
 [MIT licensed](LICENSE). Third-party software, fonts, artwork, meshes and other
 assets retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
@@ -109,7 +109,7 @@ at `$ANDROID_HOME/bundletool/bundletool-all-1.18.3.jar`, or set
 `BUNDLETOOL_JAR` to the downloaded JAR.
 
 ```sh
-android/build.sh --play 1 0.6-internal
+android/build.sh --play 7 0.7-internal
 ```
 
 The arguments are the Play version code and the version name shown to testers.
