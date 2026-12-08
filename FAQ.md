@@ -26,4 +26,4 @@ No. I use AI to write code, inspect scenes, build test scenes, and put together 
 
 ## Do I need to write code or use an AI assistant?
 
-You can build, animate, and render a scene with the keyboard and mouse. When you want objects to react to each other, Scheme scripts or YAML rules can tell a sensor to start a clip or a button to change a material. An optional MCP connection lets an assistant inspect and edit the same live scene.
+Both are entirely optional. Everything can be done with the UI using keyboard, mouse and touch.
