@@ -18,7 +18,7 @@ Blender is a broad 3D creation suite. ToyFix concentrates on building small scen
 
 ## Why are you using AI for programming?
 
-OpenAI Codex made it possible for me to build ToyFix as a solo developer. I draw on 25 years of graphics programming experience to decide which features belong in the editor, how they work, and how ToyFix looks and feels. I describe the behavior I want to Codex, review the code it writes, and try each change in the editor before deciding what to keep.
+OpenAI Codex made it possible for me to build ToyFix as a solo developer. I draw on 25 years of graphics programming experience to decide which features belong in the editor, how they work, how they are implemented, and how ToyFix looks and feels. I describe the behavior I want to Codex, review the code it writes, and try each change in the editor before deciding what to keep.
 
 ## Does this produce those stupid AI clips that all look alike?
 
