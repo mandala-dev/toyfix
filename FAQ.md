@@ -10,7 +10,7 @@ We build ToyFix as a non-profit project. We want people to be able to make thing
 
 ## Will ToyFix run on the computer I already have?
 
-We developed ToyFix on a second-hand commodity PC with Intel HD Graphics 530. The desktop release targets ordinary x86-64 Linux and Windows machines with a graphics driver that supports OpenGL ES 3.0. Try the bundled chair scene to see how the viewport feels on your machine. Scene complexity, shader choice, and render resolution all affect performance.
+We developed ToyFix on a second-hand commodity PC with Intel HD Graphics 530. We aim to keep ToyFix usable on commodity hardware. The desktop release targets ordinary x86-64 Linux and Windows machines with a graphics driver that supports OpenGL ES 3.0. Try the bundled chair scene to see how the viewport feels on your machine. Scene complexity, shader choice, and render resolution all affect performance.
 
 ## How does ToyFix compare with Blender?
 
