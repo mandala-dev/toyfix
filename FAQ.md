@@ -1,0 +1,21 @@
+# ToyFix FAQ
+
+## Why make another 3D modelling tool?
+
+We wanted a small editor for the moment you wonder what a scene would look like in motion. Drop in a box, give it a shove, record where it lands, then cut to a second camera. You can do all of that in the same viewport and scrub the result on one timeline. Keeping that loop short guides what we add to ToyFix.
+
+## What does the non-profit commitment mean?
+
+We build ToyFix as a non-profit project. We want people to be able to make things with it, see how it works, and change it for their own experiments. The Linux and Windows releases are free to download. Our own code is available under the MIT license. Bundled artwork and other third-party assets carry their own terms.
+
+## Will ToyFix run on the computer I already have?
+
+We aim to keep ToyFix usable on commodity hardware. The desktop release targets ordinary x86-64 Linux and Windows machines with a graphics driver that supports OpenGL ES 3.0. Try the bundled chair scene to see how the viewport feels on your machine. Scene complexity, shader choice, and render resolution all affect performance.
+
+## How does ToyFix compare with Blender?
+
+Blender is a broad 3D creation suite. ToyFix concentrates on building small scenes, animating objects, and experimenting with physics. If you already model in Blender, the ToyFix exporter brings across meshes, rigid object motion, and the active camera. Skinned characters and complex material graphs are good reasons to keep a shot in Blender.
+
+## Do I need to write code or use an AI assistant?
+
+You can build, animate, and render a scene with the keyboard and mouse. When you want objects to react to each other, Scheme scripts or YAML rules can tell a sensor to start a clip or a button to change a material. An optional MCP connection lets an assistant inspect and edit the same live scene.
