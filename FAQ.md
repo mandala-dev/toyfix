@@ -22,7 +22,9 @@ OpenAI Codex made it possible for me to build ToyFix as a solo developer. I draw
 
 ## Does this produce those stupid AI clips that all look alike?
 
-No. I use AI to write code, inspect scenes, build test scenes, and put together preview takes. When you make a clip, you decide how it looks and feels. Take the zombie watching the conveyor. The joke depends on where you put the camera and how long you let that stare go on. That’s why ToyFix lets you move individual vertices, change a material, and shift a camera cut by a single frame. You can keep editing until the shot feels right to you. You have the final say, and the finished clip is your responsibility.
+It depends on how much you hand over to AI. Even if you let it make the whole clip, it’s working with ToyFix’s meshes, physics, and camera controls, so the result can look quite different from what you get out of a mass-market AI video tool. Still, I’d strongly encourage you to do your own thing. Be the modeller, animator, or director wherever it matters to you. I use AI to write code, inspect scenes, build test scenes, and put together preview takes.
+
+When you make a clip, you decide how it looks and feels. Take the zombie watching the conveyor. The joke depends on where you put the camera and how long you let that stare go on. That’s why ToyFix lets you move individual vertices, change a material, and shift a camera cut by a single frame. You can keep editing until the shot feels right to you. You have the final say, and the finished clip is your responsibility.
 
 ## Do I need to write code or use an AI assistant?
 
