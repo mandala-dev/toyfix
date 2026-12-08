@@ -188,6 +188,25 @@ std::shared_ptr<Skin> skinWeights(const ufbx_skin_deformer& source) {
     skin->bones = source.clusters.count;
     if (!skin->bones || skin->bones > 512 || source.vertices.count > 1000000)
         throw std::runtime_error("FBX skin exceeds ToyFix limits");
+    std::map<const ufbx_node *, int> ids;
+    for (size_t i = 0; i < skin->bones; ++i)
+        ids[source.clusters.data[i]->bone_node] = int(i);
+    for (const auto *cluster : source.clusters) {
+        if (!cluster->bone_node)
+            throw std::runtime_error("Skin cluster has no bone");
+        BindBone bone;
+        bone.name = string(cluster->bone_node->name);
+        for (auto *parent = cluster->bone_node->parent; parent; parent = parent->parent) {
+            auto it = ids.find(parent);
+            if (it != ids.end()) {
+                bone.parent = it->second;
+                break;
+            }
+        }
+        auto bind = ufbx_matrix_invert(&cluster->geometry_to_bone);
+        bone.pivot = {float(bind.m03), float(bind.m13), float(bind.m23)};
+        skin->skeleton.push_back(std::move(bone));
+    }
     for (size_t i = 0; i < source.vertices.count; ++i) {
         const auto vertex = source.vertices.data[i];
         if (!vertex.num_weights) continue;

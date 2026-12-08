@@ -82,6 +82,24 @@ size_t ProjectScript::node(const std::string &name) const {
     throw std::runtime_error("Unknown node: " + name);
 }
 
+bool ProjectScript::dynamicBody(const std::string &name) const {
+    const auto &object = scene.objects[node(name)];
+    if (object.physics)
+        return object.physics->body == "dynamic";
+    auto collider = spec.colliderFor(object);
+    return collider && collider->body == "dynamic";
+}
+
+void ProjectScript::validateSensors(const InteractiveSpec &effective) const {
+    for (const auto &event : sensors) {
+        auto actor = effective.colliderFor(scene.objects[node(event[1])]);
+        auto sensor = effective.colliderFor(scene.objects[node(event[2])]);
+        if (!actor || actor->body != "dynamic" || !sensor || !sensor->sensor)
+            throw std::runtime_error("The entered handler requires dynamic " + event[1] + " and sensor " +
+                                     event[2]);
+    }
+}
+
 void ProjectScript::subscribe(const ScriptWords &key) {
     if (!initializing)
         throw std::runtime_error("Register handlers in the project script");
@@ -115,7 +133,7 @@ void ProjectScript::subscribe(const ScriptWords &key) {
     }
     if (key.size() != 3 || key.front() != "entered")
         throw std::runtime_error("Expected start, signal name, key-down key, key-up key, pressed mesh, released mesh, entered actor sensor, finished node clip, or timer name");
-    if (!spec.physics.count(key[1]) || spec.physics.at(key[1]).body != "dynamic" ||
+    if (!dynamicBody(key[1]) ||
         !spec.physics.count(key[2]) || !spec.physics.at(key[2]).sensor)
         throw std::runtime_error("Declare a dynamic body and a sensor before the entered handler");
     sensors.push_back(key);
@@ -267,7 +285,7 @@ std::string ProjectScript::execute(const ScriptWords &w) {
     if (w[0] == "play-clip" && w.size() == 3)
         current->playScriptClip(scene, node(w[1]), w[2]);
     else if ((w[0] == "reset" && w.size() == 2) || (w[0] == "velocity" && w.size() == 5)) {
-        if (!spec.physics.count(w[1]) || spec.physics.at(w[1]).body != "dynamic")
+        if (!dynamicBody(w[1]))
             throw std::runtime_error("Expected a dynamic body");
         if (w[0] == "reset")
             current->resetScriptBody(node(w[1]));

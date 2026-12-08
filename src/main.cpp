@@ -1,4 +1,6 @@
 #include "spline.hpp"
+#include "body_editor.hpp"
+#include "auto_ragdoll.hpp"
 #include <bitgui/viewport_bar.hpp>
 #include <bitgui/transform_gizmo.hpp>
 #include "viewport_gesture.hpp"
@@ -816,7 +818,247 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     std::vector<std::string> recordRows;
     auto interactionSpec = [&] {
         auto sidecar = path;
-        return projectScript ? projectScript->spec : InteractiveSpec::load(sidecar += ".inter");
+        auto spec = projectScript ? projectScript->spec : InteractiveSpec::load(sidecar += ".inter");
+        spec.applyBodyEdits(scene);
+        return spec;
+    };
+    auto physicsTarget = [&](const std::string &name) -> int {
+        auto it = std::find_if(scene.objects.begin(), scene.objects.end(),
+                               [&](const Object &o) { return o.name == name; });
+        if (it == scene.objects.end() || it->batches.empty())
+            throw std::runtime_error("Select a mesh to edit physics");
+        return int(it - scene.objects.begin());
+    };
+    auto makeBodyEditor = [&](int node) {
+        const auto spec = interactionSpec();
+        const auto &object = scene.objects.at(node);
+        return BodyEditor(object, spec.colliderFor(object));
+    };
+    auto applyBody = [&](int node, const BodySettings &body) {
+        body.validate();
+        const auto current = interactionSpec();
+        const auto& target = scene.objects[node];
+        if (target.skin && target.skin->autoRagdoll && body.body != "none")
+            throw std::runtime_error("Disable Auto Ragdoll before assigning a rigid collider");
+        if (target.release && !target.skin && body.body != "switchable")
+            throw std::runtime_error("Remove the release cue before changing the body type");
+        if (body.body == "none")
+            for (const auto& other : scene.objects)
+                if (other.release && !other.release->contact.empty() && target.matchesSidecarName(other.release->contact))
+                    throw std::runtime_error("Remove the contact release on " + other.name + " first");
+        auto effective = current.colliderFor(scene.objects[node]);
+        if (effective ? body == *effective : body.body == "none")
+            return;
+        auto before = scene.objects;
+        scene.objects[node].physics = body;
+        try {
+            auto spec = interactionSpec();
+            InteractivePhysics probe(physicsOverride.value_or(spec.physicsEngine), scene.objects.size(),
+                                     spec.physicsSpeed);
+            spec.addBodies(probe, scene, frame);
+            if (projectScript)
+                projectScript->validateSensors(spec);
+        } catch (...) {
+            scene.objects.swap(before);
+            throw;
+        }
+        history.record(std::move(before));
+        status = "Physics | " + scene.objects[node].name + " | " + body.body;
+        redraw = true;
+    };
+    std::optional<BodyEditor> bodyEditor;
+    std::optional<SDL_FingerID> bodyFinger;
+    bitgui::CalloutRow bodyBadge{};
+    int bodyBadgeNode = -1;
+    std::string bodyBadgeText;
+    bool keyboardPress = false;
+    auto openPhysics = [&] {
+        if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
+            throw std::runtime_error("Select one mesh in Object mode");
+        bodyFinger.reset();
+        bodyEditor.emplace(makeBodyEditor(physicsTarget(scene.objects[selected].name)));
+        playing = false;
+        redraw = true;
+    };
+    auto setRelease = [&](int node, std::optional<ReleaseCue> cue) {
+        if (interactive || meshEdit || editStrip >= 0 || transformMode)
+            throw std::runtime_error("Return to the movie before editing releases");
+        auto &object = scene.objects.at(node);
+        if (!cue && !object.release)
+            return;
+        auto before = scene.objects;
+        try {
+            if (cue) {
+                auto spec = interactionSpec();
+                if (cue->frame < -1 || cue->frame > scene.end - scene.start ||
+                    (cue->frame == -1) != !cue->contact.empty())
+                    throw std::runtime_error("Choose a movie frame or a contact object");
+                if (!cue->contact.empty()) {
+                    auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object &o) {
+                        return o.matchesSidecarName(cue->contact);
+                    });
+                    if (it == scene.objects.end() || &*it == &object || !spec.colliderFor(*it))
+                        throw std::runtime_error("The other object needs a collider");
+                    cue->contact = it->bindingName();
+                }
+                if (object.skin) {
+                    auto candidates = recordCandidates(scene, path, spec, physicsOverride);
+                    if (!object.matchesSidecarName(candidates.ragdoll))
+                        throw std::runtime_error("Keep a ragdoll for this character first");
+                } else {
+                    if (object.batches.empty())
+                        throw std::runtime_error("Choose a rigid mesh or ragdoll to release");
+                    auto draft = makeBodyEditor(node).draft;
+                    draft.body = "switchable";
+                    object.physics = draft;
+                }
+                spec = interactionSpec();
+                if (physicsOverride.value_or(spec.physics.empty()
+                                                 ? PhysicsEngine::bullet3
+                                                 : spec.physicsEngine) != PhysicsEngine::bullet3)
+                    throw std::runtime_error("Release cues require Bullet3");
+                InteractivePhysics probe(PhysicsEngine::bullet3, scene.objects.size());
+                spec.addBodies(probe, scene, frame);
+                if (projectScript)
+                    projectScript->validateSensors(spec);
+            }
+            object.release = cue;
+        } catch (...) {
+            scene.objects.swap(before);
+            throw;
+        }
+        history.record(std::move(before));
+        bodyBadgeNode = -1;
+        redraw = true;
+        status = !cue ? "Removed release cue"
+                 : cue->contact.empty()
+                     ? "Release " + object.name + " at frame " + std::to_string(scene.start + cue->frame)
+                     : "When " + cue->contact + " touches " + object.name + ", release " + object.name;
+    };
+    struct DropPreview {
+        int node, at, bone = 0, sample = 0;
+        bool playing = true;
+        Clock::time_point start = Clock::now();
+        std::shared_ptr<Skin> skin;
+        Navigation previewNav;
+        float floorY = 0;
+        GeneratedRagdoll rig;
+        std::vector<std::vector<Matrix>> poses;
+        std::vector<std::optional<ProjectedPoint>> joints;
+        std::array<bitgui::CalloutRow, 7> buttons{};
+        bitgui::CalloutRow scrub{};
+        bool scrubbing = false;
+        std::string error;
+    };
+    std::optional<DropPreview> drop;
+    auto updateDrop = [&](DropPreview &d) {
+        Scene test = scene;
+        test.objects[d.node].skin = d.skin;
+        auto rig = fitRagdoll(test.objects[d.node]);
+        auto poses = InteractiveRagdoll::testDrop(test, d.node, d.at, d.floorY);
+        d.rig = std::move(rig);
+        d.poses = std::move(poses);
+        d.sample = 0;
+        d.playing = true;
+        d.start = Clock::now();
+        d.error.clear();
+    };
+    auto startDrop = [&](int node) {
+        if (interactive || editStrip >= 0 || meshEdit || transformMode || !scene.objects.at(node).skin)
+            throw std::runtime_error("Select a skinned character in the movie");
+        DropPreview d{};
+        d.node = node;
+        d.at = frame;
+        d.skin = std::make_shared<Skin>(*scene.objects[node].skin);
+        d.previewNav = nav;
+        focusView(scene, d.at, node, true, d.previewNav);
+        if (d.previewNav.focus)
+            d.previewNav.focus->radius *= 1.35f;
+        updateDrop(d);
+        drop = std::move(d);
+        playing = false;
+        redraw = true;
+    };
+    auto keepDrop = [&](bool pose) {
+        if (!drop)
+            throw std::runtime_error("Start Test Drop first");
+        auto &d = *drop;
+        for (size_t i = 0; i < scene.objects.size(); ++i)
+            if (int(i) != d.node && scene.objects[i].skin && scene.objects[i].skin->autoRagdoll)
+                throw std::runtime_error("Disable the other character's active ragdoll first");
+        auto spec = interactionSpec();
+        if (spec.colliderFor(scene.objects[d.node]))
+            throw std::runtime_error("Remove the character's rigid collider before keeping the ragdoll");
+        const auto existing = recordCandidates(scene, path, spec, physicsOverride).ragdoll;
+        if (!existing.empty() && !scene.objects[d.node].matchesSidecarName(existing))
+            throw std::runtime_error("Another character already has a ragdoll");
+        auto skin = std::make_shared<Skin>(*d.skin);
+        auto placement = scene.objects[d.node].skinPlacement;
+        if (pose) {
+            size_t total = skin->bones;
+            for (const auto &clip : skin->clips)
+                total += clip.transforms.size();
+            if (skin->clips.size() >= 128 || total > 1000000)
+                throw std::runtime_error("Skin clip limit reached");
+            std::string name = "Drop pose";
+            for (int i = 2; std::any_of(skin->clips.begin(), skin->clips.end(),
+                                        [&](const auto &clip) { return clip.name == name; });
+                 ++i)
+                name = "Drop pose " + std::to_string(i);
+            placement = SkinPlacement{skin->clips.size(), d.at, d.at, 0, 0, false};
+            skin->clips.push_back({name, scene.fps, 1, d.poses.at(d.sample)});
+        }
+        skin->autoRagdoll = true;
+        history.record(scene.objects);
+        auto &o = scene.objects[d.node];
+        o.skin = std::move(skin);
+        o.skinPlacement = placement;
+        drop.reset();
+        redraw = true;
+        status = pose ? "Kept drop pose" : "Kept ragdoll";
+    };
+    auto setDropBone = [&](size_t bone, bool separate) {
+        auto &d = *drop;
+        d.bone = int(bone);
+        const bool current = d.rig.parts[d.rig.owners[bone]].bone == bone;
+        if (current == separate)
+            return;
+        if (d.rig.parts.front().bone == bone)
+            throw std::runtime_error("The root already moves independently");
+        auto &mode = d.skin->skeleton[bone].mode;
+        auto previous = mode;
+        mode = separate ? 1 : 2;
+        try {
+            updateDrop(d);
+        } catch (...) {
+            mode = previous;
+            throw;
+        }
+    };
+    auto dropAction = [&](int action) {
+        auto &d = *drop;
+        if (action == 0) {
+            if (d.playing)
+                d.playing = false;
+            else {
+                if (d.sample + 1 == int(d.poses.size()))
+                    d.sample = 0;
+                d.start = Clock::now() - std::chrono::milliseconds(d.sample * 1000 / 60);
+                d.playing = true;
+            }
+        }
+        if (action == 1 || action == 2) {
+            d.playing = false;
+            int n = int(d.skin->skeleton.size());
+            d.bone = (d.bone + n + (action == 1 ? -1 : 1)) % n;
+        }
+        if (action == 3)
+            setDropBone(d.bone, d.rig.parts[d.rig.owners[d.bone]].bone != size_t(d.bone));
+        if (action == 4 || action == 5)
+            keepDrop(action == 5);
+        if (action == 6)
+            drop.reset();
+        redraw = true;
     };
     auto makeRun = [&](int at, bool recording) {
         return std::make_unique<InteractiveRun>(renderer, path, interactionSpec(), at,
@@ -1481,6 +1723,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         finishViewGesture();
         panning = orbiting = false;
         if (history.step(scene, nav, name, redo)) {
+            bodyBadgeNode=-1;
             resetTrackSelection();
             const auto it = std::find_if(scene.objects.begin(), scene.objects.end(),
                 [&](const Object& node) { return node.name == name; });
@@ -2584,6 +2827,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         // A spline owns its control points. Other children retain their world transforms.
         for (size_t i = 0; i < scene.objects.size(); ++i)
             if (isSplinePoint(scene, int(i)) && nodes.count(scene.objects[i].parent)) nodes.insert(int(i));
+        for (size_t i = 0; i < scene.objects.size(); ++i) {
+            const auto& cue = scene.objects[i].release;
+            if (nodes.count(int(i)) || !cue || cue->contact.empty()) continue;
+            for (int removed : nodes)
+                if (scene.objects[removed].matchesSidecarName(cue->contact))
+                    throw std::runtime_error("Remove the contact release on " + scene.objects[i].name + " first");
+        }
         auto before = scene.objects;
         auto survivingName = [&](int index) {
             return index < 0 || nodes.count(index) ? std::string{} : before[index].name;
@@ -2737,7 +2987,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     struct ToolPress { SDL_MouseID pointer; int x, y; };
     std::optional<ToolPress> toolPress;
     auto canNavigateViewport = [&] {
-        return !interactive && !renderView && !navigator && !transformMenu && !inlineEdit &&
+        return !bodyEditor && !interactive && !renderView && !navigator && !transformMenu && !inlineEdit &&
                !projectNotes && !console.open && !transformMode
 #if defined(__linux__) && !defined(__ANDROID__)
                && !scenePicker
@@ -2746,7 +2996,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     using Button = Bar::Button;
     auto hasToolbar = [&] {
-        return !renderView && !inlineEdit && !projectNotes && !console.open
+        return !bodyEditor && !renderView && !inlineEdit && !projectNotes && !console.open
 #if defined(__linux__) && !defined(__ANDROID__)
                && !scenePicker
 #endif
@@ -2862,6 +3112,81 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         const int width = space.width, height = space.height;
         if (space.pixelWidth < 1 || space.pixelHeight < 1 || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
             return;
+        if (drop) {
+            auto &d = *drop;
+            if (d.playing) {
+                d.sample = std::min(int(d.poses.size()) - 1,
+                                    int(std::chrono::duration<double>(Clock::now() - d.start).count() * 60));
+                if (d.sample + 1 == int(d.poses.size()))
+                    d.playing = false;
+            }
+            SkinPoseOverride pose{size_t(d.node), d.poses[d.sample]};
+            renderer.draw(d.at, {0, 0, space.pixelWidth, space.pixelHeight}, RenderPass::isolatedSkin, d.previewNav,
+                          -1, 0, false, nullptr, 0, nullptr, {}, nullptr, nullptr, false, &pose);
+            auto &c = *overlayFonts.active;
+            auto camera = previewCamera(scene, d.at, d.previewNav, float(width) / height);
+            if (d.previewNav.focus) {
+                const auto &f = *d.previewNav.focus;
+                auto screen = compose(camera.projection, camera.view);
+                auto point = [&](int x, int z) {
+                    return projectMeshPoint(
+                        {f.point[0] + x * f.radius / 4, d.floorY, f.point[2] + z * f.radius / 4}, screen,
+                        {0, 0, width, height});
+                };
+                for (int i = -4; i <= 4; ++i) {
+                    for (int j = -4; j < 4; ++j) {
+                        auto a = point(i, j), b = point(i, j + 1), u = point(j, i), v = point(j + 1, i);
+                        if (a && b)
+                            c.line(a->x, a->y, b->x, b->y, 1, {.22f, .28f, .3f});
+                        if (u && v)
+                            c.line(u->x, u->y, v->x, v->y, 1, {.22f, .28f, .3f});
+                    }
+                }
+            }
+            auto clip = compose(camera.projection, compose(camera.view, scene.worldPoses(d.at)[d.node]));
+            d.joints.clear();
+            for (size_t i = 0; i < d.skin->bones; ++i)
+                d.joints.push_back(projectMeshPoint(d.skin->skeleton[i].pivot, compose(clip, pose.palette[i]),
+                                                    {0, 0, width, height}));
+            for (size_t i = 0; i < d.joints.size(); ++i)
+                if (auto p = d.joints[i]) {
+                    auto parent = d.skin->skeleton[i].parent;
+                    if (parent >= 0 && d.joints[parent])
+                        c.line(p->x, p->y, d.joints[parent]->x, d.joints[parent]->y, 1, {.3f, .62f, .72f});
+                    int r = int(i) == d.bone ? 5 : 2;
+                    c.rect(int(p->x) - r, int(p->y) - r, 2 * r, 2 * r,
+                           int(i) == d.bone ? hudAccent : bitgui::Color{.9f, .7f, .25f});
+                }
+            const auto &bone = d.skin->skeleton[d.bone];
+            bool separate = d.rig.parts[d.rig.owners[d.bone]].bone == size_t(d.bone);
+            std::array<std::string, 7> labels{d.playing                             ? "Pause"
+                                              : d.sample + 1 == int(d.poses.size()) ? "Replay"
+                                                                                    : "Play",
+                                              "< Bone",
+                                              "Bone >",
+                                              separate ? "Merge" : "Bend here",
+                                              "Keep rig",
+                                              "Keep pose",
+                                              "Cancel"};
+            int cols = width >= 580 ? 7 : 4, rows = (7 + cols - 1) / cols, h = std::min(40, height / 6);
+            for (int i = 0; i < 7; ++i) {
+                int col = i % cols;
+                d.buttons[i] = {col * width / cols, (rows - 1 - i / cols) * h,
+                                (col + 1) * width / cols - col * width / cols, h};
+                bitgui::HudControl(d.buttons[i]).button(c, labels[i]);
+            }
+            d.scrub = {0, rows * h, width, h};
+            bitgui::HudControl(d.scrub).slider(
+                c, "Drop " + std::to_string(d.sample) + "/" + std::to_string(d.poses.size() - 1), d.sample,
+                int(d.poses.size()));
+            drawCalloutColumn(c,
+                              {"Test drop | " + scene.objects[d.node].name,
+                               bone.name + " | " + std::to_string(d.rig.parts.size()) + " bodies", d.error},
+                              width, height, 0, bitgui::CalloutAnchor::left, width - 16);
+            renderer.flushHud(c, space);
+            must(SDL_GL_SwapWindow(window));
+            return;
+        }
         if(pathPreview) {
             auto& preview=*pathPreview;
             const int count=int(preview.offsets.size());
@@ -2910,7 +3235,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                       run ? &run->localOffsets : nullptr, {space.pixelWidth, space.pixelHeight},
                       meshEdit && !interactive && !renderView ? &meshSelection : nullptr,
                       interactive || renderView ? nullptr : &secondarySelection, renderView,
-                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, livePostprocess, renderView, !gizmo.has_value());
+                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, livePostprocess, renderView, !bodyEditor && !gizmo.has_value());
         auto& canvas = *overlayFonts.active;
         auto flushHud = [&] { renderer.flushHud(canvas, space); };
         const std::string cameraLabel = "Camera: " + scene.inspectionCameraLabel();
@@ -3100,6 +3425,42 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 drawCalloutColumn(canvas,{schemeStatus},width,height,0,bitgui::CalloutAnchor::right,width/2);
 #endif
         }
+        bodyBadge = {};
+        if (!bodyEditor && canNavigateViewport() && timelineVisible && !meshEdit && selected >= 0 &&
+            secondarySelection.empty() && !scene.objects[selected].batches.empty() && !scene.previewClip &&
+            editStrip < 0) {
+            const auto &node = scene.objects[selected];
+            if (bodyBadgeNode != selected || bodyBadgeText.empty()) {
+                bodyBadgeNode = selected;
+                try {
+                    const auto settings = makeBodyEditor(selected).draft;
+                    bodyBadgeText =
+                        settings.body == "none"
+                            ? "Physics +"
+                            : settings.body + " | " +
+                                  std::array<std::string, 5>{"Box", "Sphere", "Capsule", "Cylinder",
+                                                             "Plane"}[int(settings.shape)];
+                } catch (const std::exception &) {
+                    bodyBadgeText = "Physics";
+                }
+            }
+            auto cam = previewCamera(scene, frame, displayNavigation, float(width) / height);
+            auto m = compose(cam.projection, compose(cam.view, scene.worldPoses(frame)[selected]));
+            if (auto at = projectMeshPoint({}, m, {0, 0, width, height})) {
+                int w = std::min(width, 16 + 8 * int(bodyBadgeText.size()));
+                int y = std::clamp(int(at->y) + 36, 0, std::max(0, height - 30));
+                if (y > base + displayBar) {
+                    bodyBadge = {std::clamp(int(at->x) + 40, 0, width - w), y, w, 30};
+                    bitgui::HudControl(bodyBadge).button(canvas, bodyBadgeText);
+                }
+            }
+        } else
+            bodyBadgeNode = -1;
+        if (bodyEditor) {
+            const auto cam = previewCamera(scene, frame, displayNavigation, float(width) / height);
+            bodyEditor->layout(width, height, scene.worldPoses(frame).at(selected), cam);
+            bodyEditor->draw(canvas);
+        }
         if (transformMenu && overlayFonts.hasFont() && !(placingClip && clipDrop))
             transformMenu->draw(canvas, width, height, hudAccent);
         if (projectNotes && overlayFonts.hasFont())
@@ -3141,6 +3502,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         editGroup = groupSelected;
         editSecondary = secondarySelection;
         interactive = true;
+        keyboardPress=false;
 #ifdef TOYFIX_WITH_SCHEME
         scheme.event("interactive-start", "enter");
 #endif
@@ -3231,9 +3593,65 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             {"Save As",[&]{ requestSave(true); }}
         });
     };
+    auto releaseMenu = [&] {
+        if (selected < 0 || secondarySelection.size() > 1 || meshEdit || editStrip >= 0)
+            throw std::runtime_error("Select a target, or a target and a contact object");
+        std::vector<MenuItem> items;
+        if (secondarySelection.empty()) {
+            int node = selected;
+            auto &o = scene.objects[node];
+            items.emplace_back("Release " + o.name + " at frame " + std::to_string(scene.start + frame),
+                               [&, node] { setRelease(node, ReleaseCue{frame, {}}); });
+            if (o.release) {
+                auto cue = *o.release;
+                items.emplace_back("Remove " +
+                                       (cue.contact.empty()
+                                            ? "frame " + std::to_string(scene.start + cue.frame)
+                                            : "contact " + cue.contact) +
+                                       " release",
+                                   [&, node] { setRelease(node, {}); });
+            }
+        } else {
+            int a = selected, b = secondarySelection.front().first;
+            const auto spec = interactionSpec();
+            for (auto pair : {std::pair{a, b}, std::pair{b, a}}) {
+                const int target = pair.first, source = pair.second;
+                if (!spec.colliderFor(scene.objects[source]) || scene.objects[target].batches.empty())
+                    continue;
+                auto contact = scene.objects[source].bindingName();
+                items.emplace_back("When " + scene.objects[source].name + " touches " +
+                                       scene.objects[target].name + ", release " + scene.objects[target].name,
+                                   [&, target, contact] { setRelease(target, ReleaseCue{-1, contact}); });
+            }
+            if (items.empty())
+                throw std::runtime_error("Set up the contact object's collider first");
+        }
+        openToolbarMenu("Release", std::move(items));
+    };
+    auto ragdollMenu = [&] {
+        if (selected < 0 || !scene.objects[selected].skin || !secondarySelection.empty())
+            throw std::runtime_error("Select one skinned character");
+        std::vector<MenuItem> items{{"Test drop", [&] { startDrop(selected); }}};
+        if (scene.objects[selected].skin->autoRagdoll) {
+            items.emplace_back("Release cue", releaseMenu);
+            items.emplace_back("Disable ragdoll", [&] {
+                auto skin = std::make_shared<Skin>(*scene.objects[selected].skin);
+                skin->autoRagdoll = false;
+                history.record(scene.objects);
+                scene.objects[selected].skin = std::move(skin);
+                scene.objects[selected].release.reset();
+            });
+        }
+        openToolbarMenu("Auto Ragdoll", std::move(items));
+    };
     auto moreMenu = [&] {
         std::vector<MenuItem> items;
         if (!meshEdit) items.emplace_back("Add object",openAddMenu);
+        if (selected>=0 && !meshEdit && !scene.objects[selected].batches.empty()) items.emplace_back("Physics",openPhysics);
+        if(selected>=0 && !meshEdit && editStrip<0){
+            if(scene.objects[selected].skin && secondarySelection.empty())items.emplace_back("Auto Ragdoll",ragdollMenu);
+            items.emplace_back("Release cue",releaseMenu);
+        }
         items.emplace_back("Scene navigator",[&]{ openNavigator(); });
         items.emplace_back("Project",projectMenu);
         const auto space = bitgui::DisplaySpace::fromWindow(window);
@@ -3319,6 +3737,28 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         auto state = [&] {
             auto result=previewState(scene,untitled ? fs::path{} : path,frame,playing,selected,nav,groupSelected,isDirty(),run.get());
             result.pop_back();
+            if (drop) {
+                const auto &d = *drop;
+                result += ",\"drop_preview\":{\"bone\":" + jsonString(d.skin->skeleton[d.bone].name) +
+                          ",\"sample\":" + std::to_string(d.sample) +
+                          ",\"bodies\":" + std::to_string(d.rig.parts.size()) + ",\"separate\":" +
+                          (d.rig.parts[d.rig.owners[d.bone]].bone == size_t(d.bone) ? "true" : "false") + "}";
+            }
+            result += std::string(",\"ragdoll_active\":") + (run && run->ragdollActive() ? "true" : "false");
+            result += ",\"release_cues\":{";
+            bool firstCue = true;
+            for (const auto &o : scene.objects) {
+                if (!o.release)
+                    continue;
+                if (!firstCue)
+                    result += ',';
+                firstCue = false;
+                result += jsonString(o.name) + ":";
+                result += o.release->contact.empty()
+                              ? "{\"frame\":" + std::to_string(scene.start + o.release->frame) + "}"
+                              : "{\"contact\":" + jsonString(o.release->contact) + "}";
+            }
+            result += "}";
             if(projectScript) {
                 result += std::string(",\"project_language\":")+(scene.language==ProjectLanguage::scheme?"\"scheme\"":"\"yaml\"");
                 result += std::string(",\"console_open\":")+(console.open?"true":"false");
@@ -3343,6 +3783,94 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         control.publish(state);
         control.poll([&](const std::string& command, const std::string& argument) {
             if (command == "get_state") return state();
+            if (command == "test_drop" || command == "set_drop_bone" || command == "keep_drop" ||
+                command == "cancel_drop" || command == "set_release_cue") {
+                if (run || pathPreview || bodyEditor || inlineEdit || transformMenu || transformMode)
+                    throw std::runtime_error("Finish the current edit first");
+                if (command == "set_drop_bone") {
+                    if (!drop)
+                        throw std::runtime_error("Start Test Drop first");
+                    std::istringstream input(argument);
+                    std::string name;
+                    bool separate;
+                    if (!(input >> std::quoted(name) >> separate))
+                        throw std::runtime_error("Specify a bone and its separate setting");
+                    const auto &bones = drop->skin->skeleton;
+                    auto it = std::find_if(bones.begin(), bones.end(),
+                                           [&](const auto &b) { return b.name == name; });
+                    if (it == bones.end())
+                        throw std::runtime_error("Unknown bone: " + name);
+                    setDropBone(size_t(it - bones.begin()), separate);
+                    redraw = true;
+                } else if (command == "keep_drop") {
+                    if (!drop)
+                        throw std::runtime_error("Start Test Drop first");
+                    int sample = std::stoi(argument);
+                    if (sample < -1 || sample >= int(drop->poses.size()))
+                        throw std::runtime_error("Drop sample outside preview");
+                    if (sample >= 0)
+                        drop->sample = sample;
+                    keepDrop(sample >= 0);
+                } else if (command == "cancel_drop") {
+                    drop.reset();
+                    redraw = true;
+                } else {
+                    if (drop)
+                        throw std::runtime_error("Finish Test Drop first");
+                    std::istringstream input(argument);
+                    std::string name;
+                    input >> std::quoted(name);
+                    int node = physicsTarget(name);
+                    if (command == "test_drop") {
+                        startDrop(node);
+                        return std::string("{\"bodies\":") + std::to_string(drop->rig.parts.size()) +
+                               ",\"samples\":" + std::to_string(drop->poses.size()) + "}";
+                    }
+                    std::string kind, contact;
+                    int at;
+                    input >> kind;
+                    if (kind == "clear")
+                        setRelease(node, {});
+                    else if (kind == "frame" && input >> at && at >= scene.start && at <= scene.end)
+                        setRelease(node, ReleaseCue{at - scene.start, {}});
+                    else if (kind == "contact" && input >> std::quoted(contact) && !contact.empty())
+                        setRelease(node, ReleaseCue{-1, contact});
+                    else
+                        throw std::runtime_error("Invalid release cue");
+                }
+                return state();
+            }
+            if (drop)
+                throw std::runtime_error("Finish Test Drop first");
+            if (command == "get_body" || command == "set_body") {
+                std::istringstream input(argument);
+                std::string name;
+                input >> std::quoted(name);
+                int node = physicsTarget(name);
+                auto editor = makeBodyEditor(node);
+                auto &b = editor.draft;
+                if (command == "set_body") {
+                    if (bodyEditor || run || scene.previewClip || pathPreview || transformMode)
+                        throw std::runtime_error("Finish the current edit before setting physics");
+                    b = BodySettings::read(input);
+                    applyBody(node, b);
+                    bodyBadgeNode = -1;
+                }
+                std::ostringstream result;
+                result << "{\"body\":" << jsonString(b.body) << ",\"shape\":"
+                       << jsonString(std::array<std::string, 5>{"box", "sphere", "capsule", "cylinder",
+                                                                "plane"}[int(b.shape)])
+                       << ",\"size\":[" << b.size[0] << ',' << b.size[1] << ',' << b.size[2]
+                       << "],\"friction\":" << b.friction.value_or(.65f)
+                       << ",\"bounce\":" << b.restitution.value_or(.12f)
+                       << ",\"density\":" << b.density.value_or(1.f)
+                       << ",\"local_push\":" << (b.localPush ? "true" : "false") << ",\"push\":[";
+                auto push = b.push.value_or(BodySettings::Vector{});
+                result << push[0] << ',' << push[1] << ',' << push[2] << "]}";
+                return result.str();
+            }
+            if (bodyEditor)
+                throw std::runtime_error("Apply or cancel the physics edit first");
             if(pathPreview) throw std::runtime_error("Leave spline preview before editing the project");
             if (command=="eval_project") {
                 if(!projectScript) throw std::runtime_error("The project has no selected language");
@@ -4011,7 +4539,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
         };
         SDL_Event event;
-        int waitMs = pathPreview ? 16 : playing && !interactivePause ? 5 :
+        int waitMs = drop || pathPreview ? 16 : playing && !interactivePause ? 5 :
             (redraw ? 0 : (run && !interactivePause && run->needsTick() ? 16 : 100));
 #ifdef TOYFIX_WITH_SCHEME
         if (scheme.active()) waitMs = std::min(waitMs, 16);
@@ -4020,6 +4548,155 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (SDL_WaitEventTimeout(&event, waitMs)) {
             updateInputGeometry();
             do {
+                if (drop && event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_USER) {
+                    try {
+                        int action = -1;
+                        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                            switch (event.key.key) {
+                            case SDLK_SPACE:
+                                action = 0;
+                                break;
+                            case SDLK_LEFTBRACKET:
+                                action = 1;
+                                break;
+                            case SDLK_RIGHTBRACKET:
+                                action = 2;
+                                break;
+                            case SDLK_B:
+                                action = 3;
+                                break;
+                            case SDLK_RETURN:
+                            case SDLK_KP_ENTER:
+                                action = event.key.mod & SDL_KMOD_SHIFT ? 5 : 4;
+                                break;
+                            case SDLK_ESCAPE:
+                                action = 6;
+                                break;
+                            case SDLK_LEFT:
+                            case SDLK_RIGHT:
+                                drop->playing = false;
+                                drop->sample =
+                                    std::clamp(drop->sample + (event.key.key == SDLK_LEFT ? -1 : 1), 0,
+                                               int(drop->poses.size()) - 1);
+                                break;
+                            }
+                        }
+                        bool touch = event.type == SDL_EVENT_FINGER_DOWN &&
+                                     event.tfinger.touchID != SDL_MOUSE_TOUCHID &&
+                                     event.tfinger.touchID != SDL_PEN_TOUCHID;
+                        const bool mouse = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                                           event.button.button == SDL_BUTTON_LEFT &&
+                                           event.button.which != SDL_TOUCH_MOUSEID;
+                        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP || event.type == SDL_EVENT_FINGER_UP)
+                            drop->scrubbing = false;
+                        if (drop->scrubbing &&
+                            (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_FINGER_MOTION)) {
+                            int x = event.type == SDL_EVENT_MOUSE_MOTION ? pixelX(event.motion.x)
+                                                                         : int(event.tfinger.x * width);
+                            drop->sample =
+                                bitgui::HudControl(drop->scrub).sliderIndex(x, int(drop->poses.size()));
+                        }
+                        if (touch || mouse) {
+                            int x = touch ? int(event.tfinger.x * width) : pixelX(event.button.x),
+                                y = touch ? height - 1 - int(event.tfinger.y * height)
+                                          : pixelY(event.button.y);
+                            if (drop->scrub.contains(x, y)) {
+                                drop->playing = false;
+                                drop->scrubbing = true;
+                                drop->sample =
+                                    bitgui::HudControl(drop->scrub).sliderIndex(x, int(drop->poses.size()));
+                                redraw = true;
+                                continue;
+                            }
+                            for (int i = 0; i < 7; ++i)
+                                if (drop->buttons[i].contains(x, y))
+                                    action = i;
+                            if (action < 0) {
+                                float best = 18;
+                                for (size_t i = 0; i < drop->joints.size(); ++i)
+                                    if (auto p = drop->joints[i]) {
+                                        float dist = std::hypot(p->x - x, p->y - y);
+                                        if (dist < best) {
+                                            best = dist;
+                                            drop->bone = int(i);
+                                            drop->playing = false;
+                                        }
+                                    }
+                            }
+                        }
+                        if (action >= 0)
+                            dropAction(action);
+                    } catch (const std::exception &e) {
+                        if (drop)
+                            drop->error = e.what();
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if (bodyEditor) {
+                    BodyEditor::Action action = BodyEditor::Action::stay;
+                    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
+                        action = bodyEditor->key(event.key.key);
+                    else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                             event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                             event.type == SDL_EVENT_MOUSE_MOTION) {
+                        bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+                        if ((motion ? event.motion.which : event.button.which) != SDL_TOUCH_MOUSEID &&
+                            (motion || event.button.button == SDL_BUTTON_LEFT))
+                            action = bodyEditor->pointer(pixelX(motion ? event.motion.x : event.button.x),
+                                                         pixelY(motion ? event.motion.y : event.button.y),
+                                                         event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
+                                                         event.type == SDL_EVENT_MOUSE_BUTTON_UP);
+                    } else if (event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
+                               event.type == SDL_EVENT_FINGER_UP) {
+                        const auto &finger = event.tfinger;
+                        if (finger.touchID != SDL_MOUSE_TOUCHID && finger.touchID != SDL_PEN_TOUCHID) {
+                            if (event.type == SDL_EVENT_FINGER_DOWN && !bodyFinger)
+                                bodyFinger = finger.fingerID;
+                            if (bodyFinger == finger.fingerID) {
+                                action = bodyEditor->pointer(
+                                    int(finger.x * width), height - 1 - int(finger.y * height),
+                                    event.type == SDL_EVENT_FINGER_DOWN, event.type == SDL_EVENT_FINGER_UP);
+                                if (event.type == SDL_EVENT_FINGER_UP)
+                                    bodyFinger.reset();
+                            }
+                        }
+                    } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                               event.type == SDL_EVENT_FINGER_CANCELED) {
+                        bodyFinger.reset();
+                        bodyEditor->cancelPointer();
+                    }
+                    if (action == BodyEditor::Action::apply) {
+                        try {
+                            applyBody(selected, bodyEditor->draft);
+                            bodyEditor.reset();
+                        } catch (const std::exception &e) {
+                            bodyEditor->error = e.what();
+                        }
+                    } else if (action == BodyEditor::Action::cancel)
+                        bodyEditor.reset();
+                    if (event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_USER) {
+                        redraw = true;
+                        continue;
+                    }
+                }
+                if ((event.type == SDL_EVENT_FINGER_DOWN ||
+                     (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT &&
+                      event.button.which != SDL_TOUCH_MOUSEID)) &&
+                    bodyBadgeNode == selected && canNavigateViewport()) {
+                    bool finger = event.type == SDL_EVENT_FINGER_DOWN;
+                    int x = finger ? int(event.tfinger.x * width) : pixelX(event.button.x);
+                    int y = finger ? height - 1 - int(event.tfinger.y * height) : pixelY(event.button.y);
+                    if (bodyBadge.contains(x, y)) {
+                        try {
+                            openPhysics();
+                        } catch (const std::exception &e) {
+                            status = e.what();
+                            redraw = true;
+                        }
+                        continue;
+                    }
+                }
                 if(pathPreview) {
                     const bool down=event.type==SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button==SDL_BUTTON_LEFT;
                     const bool motion=event.type==SDL_EVENT_MOUSE_MOTION && (event.motion.state&SDL_BUTTON_LMASK);
@@ -4448,6 +5125,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     break;
                 case SDL_EVENT_KEY_UP:
                     heldModifiers = event.key.mod;
+                    if(keyboardPress && event.key.key==SDLK_RETURN) {
+                        keyboardPress=false; if(run)run->release(frame); redraw=true; break;
+                    }
                     if (run && run->ruleKey(event.key.key, false, frame)) redraw = true;
                     break;
                 case SDL_EVENT_KEY_DOWN: {
@@ -4852,6 +5532,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         } else if (!event.key.repeat && key == SDLK_SPACE && !interactivePause && (!run || !run->skinOverride())) {
                             togglePlayback();
                         } else if (!event.key.repeat && confirmRecording) keepRecording();
+                        else if (!event.key.repeat && key == SDLK_RETURN && !shortcutMods &&
+                                 !interactivePause && run && selected >= 0) {
+                            keyboardPress = true;
+                            try {
+                                if (run->press(size_t(selected), frame, playing))
+                                    playing = false;
+                            } catch (const std::exception &e) {
+                                status = e.what();
+                            }
+                            redraw = true;
+                        }
                         break;
                     }
                     if (!transformMode && !renderView && (findNode || repeatFind)) {
@@ -4935,6 +5626,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         }
                         break;
                     }
+                    if (key==SDLK_APPLICATION && !shortcutMods && !transformMode && !event.key.repeat) {
+                        moreMenu(); break;
+                    }
                     if (objectKeys) {
                         if (event.key.repeat) break;
                         objectKeys = false;
@@ -4944,6 +5638,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         if (key == SDLK_C && !shortcutMods && selected >= 0 &&
                             secondarySelection.empty() && scene.objects[selected].isCamera()) {
                             showClips();
+                            break;
+                        }
+                        if((key==SDLK_R || key==SDLK_L) && !shortcutMods){
+                            try{if(key==SDLK_R)ragdollMenu();else releaseMenu();}catch(const std::exception& e){status=e.what();}break;
+                        }
+                        if (key == SDLK_B && !shortcutMods) {
+                            try {
+                                openPhysics();
+                            } catch (const std::exception &e) {
+                                status = e.what();
+                            }
                             break;
                         }
                         if (key == SDLK_E && !shortcutMods) {
@@ -5202,7 +5907,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                             objectKeys = true;
                             status = selected >= 0 && secondarySelection.empty() && scene.objects[selected].isCamera()
-                                ? "Object | C camera clips" : "Object | M material, T textures, A shader, S smoothing, P restore Phong";
+                                ? "Object | C camera clips" : "Object | B physics, R ragdoll, L release, M material, T textures, A shader, S smoothing, P restore Phong";
                             redraw = true;
                         }
                         break;
@@ -5859,7 +6564,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             redraw = true;
         }
         expireWheelGesture();
-        if(pathPreview) redraw=true;
+        if(pathPreview || drop) redraw=true;
         const int runFrame = advancePreview();
         updateCursor();
         if (!redraw) continue;

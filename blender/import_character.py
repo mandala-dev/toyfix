@@ -91,7 +91,7 @@ def convert(source, output, name, diffuse_image=None):
         for _ in range(longest):
             line(out, matrix_values(view))
             line(out, projection)
-        print("SKINS 3 1", file=out)
+        print("SKINS 4 1", file=out)
         print(0, len(bone_names), len(weights), len(actions), file=out)
         for point, entries in weights.items():
             print(point, len(entries), end=" ", file=out)
@@ -111,6 +111,15 @@ def convert(source, output, name, diffuse_image=None):
                 for bone in bone_names:
                     line(out, matrix_values(to_world @ evaluated.pose.bones[bone].matrix @ inverse_bind[bone]))
         print(0, 0, file=out)  # No movie placement or scene-node controls.
+        print(len(bone_names), 0, file=out)
+        for name in bone_names:
+            bone = rig.data.bones[name]
+            parent = bone.parent
+            while parent and parent.name not in indices:
+                parent = parent.parent
+            pivot = inverse_bind[name].inverted().translation
+            print(json.dumps(name, ensure_ascii=False), indices[parent.name] if parent else -1, 0, end=" ", file=out)
+            line(out, pivot)
 
 
 if __name__ == "__main__":

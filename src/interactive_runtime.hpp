@@ -45,6 +45,9 @@ class InteractiveRun {
     std::unique_ptr<InteractiveRules> rules;
     std::optional<PhysicsEngine> activeEngine;
 
+    struct ArmedRelease {size_t target; int contact,frame; bool ragdoll;};
+    std::vector<ArmedRelease> armed;
+    bool releaseTarget(size_t target,int frame,bool playing);
     std::vector<std::pair<size_t, size_t>> lookAt;
     bool updateLookAt(const Scene& scene, int frame);
     bool fixedClipClock = false;

@@ -18,6 +18,7 @@ class ProjectScript {
     std::set<std::string> timerNames;
     std::string lastEvent, diagnostic;
     ScriptReply submit(const std::string &source, InteractiveRun *run, int frame);
+    void validateSensors(const InteractiveSpec& effective) const;
     void event(const ScriptWords &event, InteractiveRun &run, int frame);
 
   private:
@@ -38,6 +39,7 @@ class ProjectScript {
     static scm_val native(void *data, size_t argc, const scm_val *argv);
     size_t node(const std::string &name) const;
     std::array<float, 3> position(const std::string &name) const;
+    bool dynamicBody(const std::string& name) const;
     void subscribe(const ScriptWords &key);
     std::string dispatch(const ScriptWords &key);
     std::string execute(const ScriptWords &words);

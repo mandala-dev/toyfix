@@ -570,6 +570,31 @@ InteractivePhysics::InteractivePhysics(PhysicsEngine engine, size_t nodes, doubl
 
 InteractivePhysics::~InteractivePhysics() = default;
 
+bool InteractivePhysics::touching(size_t a, size_t b) {
+    auto *bullet = dynamic_cast<Backend::BulletWorld *>(backend.get());
+    if (!bullet)
+        return false;
+    auto *x = bullet->actors.at(a).body.get();
+    auto *y = bullet->actors.at(b).body.get();
+    if (!x || !y)
+        return false;
+    auto *aFilter = x->getBroadphaseHandle();
+    auto *bFilter = y->getBroadphaseHandle();
+    if (!(aFilter->m_collisionFilterGroup & bFilter->m_collisionFilterMask) ||
+        !(bFilter->m_collisionFilterGroup & aFilter->m_collisionFilterMask))
+        return false;
+    struct Result : btCollisionWorld::ContactResultCallback {
+        bool hit = false;
+        btScalar addSingleResult(btManifoldPoint &p, const btCollisionObjectWrapper *, int, int,
+                                 const btCollisionObjectWrapper *, int, int) override {
+            hit |= p.getDistance() <= 0;
+            return 0;
+        }
+    } result;
+    bullet->world.contactPairTest(x, y, result);
+    return result.hit;
+}
+
 void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dynamic,
                              const PhysicsCollider& collider) {
     const auto& object = scene.objects[node];

@@ -1,0 +1,52 @@
+#pragma once
+#include "bitgui/number_pad.hpp"
+#include "viewport_edit.hpp"
+
+class BodyEditor {
+  public:
+    enum class Action { stay, apply, cancel };
+    BodyEditor(const Object &node, const BodySettings *inherited);
+    const std::string name;
+    BodySettings draft;
+    std::string error;
+    void layout(int width, int height, const Matrix &world, const Camera &camera);
+    void draw(bitgui::Canvas &canvas);
+    Action key(SDL_Keycode key);
+    void cancelPointer() {
+        dragAxis = pressed = -1;
+        dragPush = false;
+    }
+    Action pointer(int x, int y, bool down, bool up);
+
+  private:
+    enum class Page { main, body, shape, size, properties, push };
+    enum class Field { sizeX, sizeY, sizeZ, friction, bounce, density, pushX, pushY, pushZ };
+    struct Row {
+        std::string label;
+        std::optional<Field> field;
+    };
+    Page page = Page::main;
+    size_t cursor = 0;
+    std::optional<bitgui::NumberPad> pad;
+    BodySettings::Vector fitted;
+    Matrix world{}, clip{}, worldClip{};
+    Viewport view{};
+    Matrix pushView{}, projection{};
+    std::optional<ProjectedPoint> pushTip;
+    BodySettings::Vector initialPush{};
+    float pushDepth = 0;
+    bool dragPush = false;
+    std::vector<std::pair<ProjectedPoint, ProjectedPoint>> outline;
+    bitgui::CalloutRow panel{}, keypad{};
+    int rowHeight = 32, pressed = -1, dragAxis = -1;
+    float startValue = 0, startX = 0, startY = 0, dx = 0, dy = 0;
+    std::array<std::optional<ProjectedPoint>, 3> handles{};
+    std::vector<Row> rows() const;
+    void show(Page next);
+    float value(Field f) const;
+    void set(Field f, float number);
+    Action activate();
+    void fitShape();
+    void finishNumber(bitgui::NumberPad::Action a);
+    bitgui::CalloutRow rowBox(int index) const;
+};

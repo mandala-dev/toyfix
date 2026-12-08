@@ -1,5 +1,6 @@
 #pragma once
 
+#include "body_settings.hpp"
 #include "material.hpp"
 #include "project_language.hpp"
 #include "project_settings.hpp"
@@ -110,6 +111,8 @@ struct SkinPlacement {
     bool loop = false;
 };
 
+struct ReleaseCue { int frame = -1; std::string contact; };
+
 struct Object {
     std::string name;
     std::vector<Batch> batches;
@@ -131,7 +134,9 @@ struct Object {
     std::optional<SkinPlacement> skinPlacement;
     std::optional<Light> light;
     std::vector<Matrix> cameraProjections;
+    std::optional<ReleaseCue> release;
     bool spline = false;
+    std::optional<BodySettings> physics;
     bool isCamera() const { return !cameraProjections.empty(); }
     const Matrix& projectionAt(int frame) const {
         return cameraProjections.at(cameraProjections.size() == 1 ? 0 : frame);

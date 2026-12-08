@@ -43,9 +43,14 @@ struct InteractiveSpec {
     std::map<std::string, std::string> lookAt;
     std::map<std::string, Channel> channels;
     std::map<std::string, PhysicsCollider> physics;
+    bool explicitPhysicsEngine = false;
     double physicsSpeed = 1.0;
     PhysicsEngine physicsEngine = PhysicsEngine::qu3e;
     std::map<std::string, Click> clicks, releases;
+
+    const PhysicsCollider* colliderFor(const Object& node) const;
+    std::set<size_t> addBodies(InteractivePhysics& simulation, const Scene& scene, int frame) const;
+    void applyBodyEdits(const Scene& scene);
 
     // The scene sidecar uses a deliberately small YAML schema of block
     // mappings and plain scalars. Mapping order defines the channel order.

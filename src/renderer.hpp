@@ -11,7 +11,7 @@ namespace bitgui { class Canvas; struct DisplaySpace; }
 
 inline constexpr std::array<float, 3> selectionOutlineCyan{.22f, .93f, 1};
 
-enum class RenderPass { scene, objectIds, vertexDepth };
+enum class RenderPass { scene, isolatedSkin, objectIds, vertexDepth };
 
 struct Viewport { int x, y, width, height; };
 

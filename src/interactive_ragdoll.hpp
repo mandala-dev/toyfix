@@ -16,6 +16,9 @@ public:
 
     static std::unique_ptr<InteractiveRagdoll> load(const Scene& scene, const fs::path& path,
         const std::map<std::string, PhysicsCollider>& colliders, btDiscreteDynamicsWorld* world, bool record);
+    static std::unique_ptr<InteractiveRagdoll> generated(const Scene&, size_t, btDiscreteDynamicsWorld*, bool record);
+    static std::vector<std::vector<Matrix>> testDrop(const Scene&,size_t,int frame,float& floorY);
+    bool touches(size_t source,int frame) const;
     ~InteractiveRagdoll();
 
     bool trigger(size_t node, int frame, bool playing);

@@ -21,7 +21,15 @@ struct SkinControl {
     std::vector<size_t> bones;
 };
 
+struct BindBone {
+    std::string name;
+    int parent = -1;
+    std::array<float,3> pivot{};
+    int mode = 0; // Automatic, separate, or merge with parent.
+};
 struct Skin {
+    std::vector<BindBone> skeleton;
+    bool autoRagdoll = false;
     std::vector<SkinControl> controls;
     size_t bones;
     std::map<unsigned, std::vector<SkinWeight>> weights;
@@ -31,6 +39,7 @@ struct Skin {
 struct SkinPoseOverride {
     size_t node;
     std::vector<Matrix> palette;
+    std::optional<Matrix> releaseWorld;
 };
 
 void readSkins(Scene& scene, std::istream& in);

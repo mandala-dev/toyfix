@@ -252,6 +252,16 @@ Older scenes still load. Try `examples/quad-panel.toyfix`.
 
 Use **Tab** or the toolbar’s connected-points icon on a spline to edit its control points. Click or tap a point, or cycle with **[** and **]**. Move it with **M** or the move gizmo. **Tab** returns to the spline. The adjacent trash icon or **X** deletes the selected object or active spline point. Undo restores it.
 
+### Editing physics
+
+Select a mesh and click or tap its **Physics** label, choose **More > Physics**, or press **O**, then **B**. Choose **static** for a floor, **kinematic** for a platform that follows animation, or **dynamic** for a crate. New boxes fit the mesh around its local origin. Click the collider outline or choose **Dimensions** to resize it. **Properties** holds friction, bounce, and density. For a dynamic body, **Push** sets the velocity change when the object is activated in Interactive mode.
+
+Select a skinned character and choose **More > Auto Ragdoll > Test drop** (**O**, **R**). The four-second preview uses a temporary floor. Scrub the sample slider or step with the arrow keys. Tap a joint or use **[** and **]** to select a bone. **B** switches between letting it bend and merging it into the parent body. **Enter** keeps the rig, **Shift+Enter** keeps the rig and places the displayed pose, and **Esc** discards the preview. Each scene supports one active character rig. Reimport older characters from their skinned source file to supply the bind skeleton.
+
+Choose **More > Release cue** (**O**, **L**) with one target selected to release it at the playhead. For a contact release, select a collider and the target in either order, then choose the sentence naming the object to release. This works for a kept ragdoll or an ordinary root-level rigid mesh in Bullet3. Use **F5** to test, and **Space** to advance the movie for a later frame cue. To clear a cue, select its target and open Release cue again.
+
+Drag the orange handles or select a value for exact entry with the keyboard or on-screen keypad. **Up/Down** and **Enter** navigate the inspector. **Back** or **Esc** returns one level. **Apply** is one undoable edit, and **Save** writes it to the project. **Cancel** discards the draft. Use the gamepad button or **F5** to test. Click the crate to push it, or select it before entering Interactive mode and press **Enter**. In a recording, **Enter** keeps the take.
+
 ### Keyframe animation
 
 Save writes node and material keys to `scene.toyfix.animation.yaml`. Node

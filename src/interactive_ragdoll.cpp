@@ -1,4 +1,5 @@
 #include "interactive_ragdoll.hpp"
+#include "auto_ragdoll.hpp"
 #include "interactive_physics.hpp"
 
 #include <btBulletDynamicsCommon.h>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -23,8 +25,10 @@ btVector3 column(const Matrix& m, int c) {
 btTransform rigidTransform(const Matrix& m) {
     const auto tangent = column(m, 0);
     const auto upright = column(m, 1);
-    const auto normal = tangent.cross(upright);
-    if (tangent.length2() < 1e-8f || normal.length2() < 1e-8f)
+    if (tangent.length2() < 1e-16f || upright.length2() < 1e-16f)
+        throw std::runtime_error("Ragdoll encountered a zero scale");
+    const auto normal = tangent.normalized().cross(upright.normalized());
+    if (normal.length2() < 1e-8f)
         throw std::runtime_error("Ragdoll encountered a degenerate transform");
     const auto x = tangent.normalized();
     const auto z = normal.normalized();
@@ -40,14 +44,7 @@ Matrix matrix(const btTransform& transform) {
 }
 
 struct InteractiveRagdoll::State {
-    struct Part {
-        size_t bone;
-        int parent;
-        float radius, height, swing, twist;
-        std::array<float, 3> anchor;
-        Matrix rest, inverseRest;
-    };
-
+    using Part=RagdollPart;
     struct Simulation {
         struct Actor {
             std::unique_ptr<btCollisionShape> shape;
@@ -105,6 +102,7 @@ struct InteractiveRagdoll::State {
     std::vector<Matrix> followerOffsets;
     Matrix toMesh;
     std::vector<std::vector<Matrix>> captures;
+    bool generated = false;
     bool record = false;
     int ticks = 0;
     int firstFrame = 0;
@@ -149,7 +147,7 @@ struct InteractiveRagdoll::State {
         std::vector<Matrix> driverPose(parts.size());
         for (size_t i = 0; i < parts.size(); ++i) {
             const auto world = matrix(bodies[i]->getWorldTransform());
-            driverPose[i] = compose(compose(toMesh, world), parts[i].inverseRest);
+            driverPose[i] = compose(toMesh, world);
         }
         for (size_t bone = 0; bone < owners.size(); ++bone)
             display.palette[bone] = compose(driverPose[owners[bone]], followerOffsets[bone]);
@@ -249,34 +247,115 @@ std::unique_ptr<InteractiveRagdoll> InteractiveRagdoll::load(
     return std::unique_ptr<InteractiveRagdoll>(new InteractiveRagdoll(std::move(state)));
 }
 
+std::unique_ptr<InteractiveRagdoll>
+InteractiveRagdoll::generated(const Scene &scene, size_t node, btDiscreteDynamicsWorld *world, bool record) {
+    if (!world)
+        throw std::runtime_error("Auto Ragdoll needs Bullet3");
+    auto data = fitRagdoll(scene.objects.at(node));
+    auto state = std::make_unique<State>(scene, node);
+    state->generated = true;
+    state->parts = std::move(data.parts);
+    state->owners = std::move(data.owners);
+    state->world = world;
+    state->record = record;
+    return std::unique_ptr<InteractiveRagdoll>(new InteractiveRagdoll(std::move(state)));
+}
+
+namespace {
+struct TouchResult : btCollisionWorld::ContactResultCallback {
+    bool hit = false;
+    btScalar addSingleResult(btManifoldPoint &p, const btCollisionObjectWrapper *, int, int,
+                             const btCollisionObjectWrapper *, int, int) override {
+        hit |= p.getDistance() <= 0;
+        return 0;
+    }
+};
+} // namespace
+
+bool InteractiveRagdoll::touches(size_t source, int frame) const {
+    const auto &s = *state;
+    if (s.simulation)
+        return false;
+    auto world = s.scene.worldPoses(frame);
+    auto pose = skinPalette(s.scene.objects[s.display.node], frame, s.scene.fps);
+    auto &objects = s.world->getCollisionObjectArray();
+    for (int i = 0; i < objects.size(); ++i)
+        if (objects[i]->getUserIndex() == int(source)) {
+            for (const auto &part : s.parts) {
+                auto basis = compose(compose(world[s.display.node], pose[part.bone]), part.rest);
+                btCapsuleShape shape(part.radius *
+                                         std::max(column(basis, 0).length(), column(basis, 2).length()),
+                                     part.height * column(basis, 1).length());
+                btCollisionObject probe;
+                probe.setCollisionShape(&shape);
+                probe.setWorldTransform(rigidTransform(basis));
+                TouchResult result;
+                s.world->contactPairTest(&probe, objects[i], result);
+                if (result.hit)
+                    return true;
+            }
+        }
+    return false;
+}
+
+std::vector<std::vector<Matrix>> InteractiveRagdoll::testDrop(const Scene &scene, size_t node, int frame,
+                                                              float &floorY) {
+    InteractivePhysics physics(PhysicsEngine::bullet3, scene.objects.size());
+    auto rig = generated(scene, node, physics.bulletWorld(), false);
+    rig->trigger(node, frame, false);
+    auto &s = *rig->state;
+    float low = std::numeric_limits<float>::max(), high = -low;
+    for (auto *body : s.bodies) {
+        btVector3 a, b;
+        body->getAabb(a, b);
+        low = std::min(low, a.y());
+        high = std::max(high, b.y());
+    }
+    btTransform floor;
+    floor.setIdentity();
+    floorY = low - std::max(.03f, (high - low) * .15f);
+    floor.setOrigin({0, floorY, 0});
+    s.simulation->add(std::make_unique<btStaticPlaneShape>(btVector3(0, 1, 0), 0), floor, 0, .7f);
+    std::vector<std::vector<Matrix>> frames{s.display.palette};
+    for (int i = 0; i < durationTicks; ++i) {
+        s.world->stepSimulation(timestep, 0);
+        rig->afterPhysicsStep();
+        frames.push_back(s.display.palette);
+    }
+    return frames;
+}
+
 bool InteractiveRagdoll::trigger(size_t node, int frame, bool playing) {
     auto& s = *state;
     if (node != s.display.node || s.simulation) return false;
     const auto& object = s.scene.objects[node];
-    const auto pose = skinPalette(object, frame, s.scene.fps);
+    auto pose = skinPalette(object, frame, s.scene.fps);
     const int prior = playing && frame > 0 ? frame - 1 : frame;
-    const auto previous = skinPalette(object, prior, s.scene.fps);
+    auto previous = skinPalette(object, prior, s.scene.fps);
     const auto world = s.scene.worldPoses(frame);
     const auto lastWorld = s.scene.worldPoses(prior);
     const auto toWorld = world[node];
     auto simulation = std::make_unique<State::Simulation>(*s.world);
     std::vector<btRigidBody*> bodies;
     for (const auto& part : s.parts) {
-        const auto transform = rigidTransform(compose(compose(toWorld, pose[part.bone]), part.rest));
+        const auto basis=compose(compose(toWorld, pose[part.bone]), part.rest);
+        const auto transform = rigidTransform(basis);
         const auto past = rigidTransform(compose(compose(lastWorld[node], previous[part.bone]), part.rest));
-        const float mass = std::max(.2f, 1400.f * part.radius * part.radius * (part.height + part.radius));
-        auto& body = simulation->add(std::make_unique<btCapsuleShape>(part.radius, part.height),
+        float radius=part.radius*std::max(column(basis,0).length(),column(basis,2).length());
+        float height=part.height*column(basis,1).length();
+        const float mass = std::max(state->generated ? .02f : .2f, 1400.f * radius * radius * (height + radius));
+        auto& body = simulation->add(std::make_unique<btCapsuleShape>(radius,height),
                                      transform, mass, .7f);
         body.setUserIndex(static_cast<int>(node));
-        body.setCcdMotionThreshold(part.radius * .5f);
-        body.setCcdSweptSphereRadius(part.radius * .75f);
+        body.setCcdMotionThreshold(radius * .5f);
+        body.setCcdSweptSphereRadius(radius * .75f);
         btVector3 linear, angular;
         btTransformUtil::calculateVelocity(past, transform, 1.0f / static_cast<float>(s.scene.fps), linear, angular);
         body.setLinearVelocity(linear + s.launch);
         body.setAngularVelocity(angular);
         if (part.parent >= 0) {
-            const auto bone = rigidTransform(compose(toWorld, pose[part.bone]));
-            const auto point = bone * btVector3(part.anchor[0], part.anchor[1], part.anchor[2]);
+            const auto bone=compose(toWorld,pose[part.bone]);
+            auto point=column(bone,3);for(int k=0;k<3;++k)point+=column(bone,k)*part.anchor[k];
             const btMatrix3x3 jointBasis = transform.getBasis() *
                 btMatrix3x3(btQuaternion(btVector3(0, 0, 1), SIMD_HALF_PI));
             const btTransform jointWorld(jointBasis, point);
@@ -291,12 +370,13 @@ bool InteractiveRagdoll::trigger(size_t node, int frame, bool playing) {
     }
     s.followerOffsets.resize(s.owners.size());
     for (size_t i = 0; i < s.owners.size(); ++i)
-        s.followerOffsets[i] = compose(inverseAffine(pose[s.parts[s.owners[i]].bone]), pose[i]);
+        s.followerOffsets[i] = compose(matrix(bodies[s.owners[i]]->getWorldTransform().inverse()),compose(toWorld,pose[i]));
     if (s.torque) bodies[s.torque->first]->applyTorqueImpulse(s.torque->second);
     s.firstFrame = frame;
     s.bodies = std::move(bodies);
     s.toMesh = inverseAffine(toWorld);
     s.display.palette = pose;
+    s.display.releaseWorld = toWorld;
     if (s.record) s.captures.push_back(pose);
     s.simulation = std::move(simulation);
     return true;
@@ -345,7 +425,7 @@ std::optional<InteractiveRagdoll::Bake> InteractiveRagdoll::bake() const {
     const auto toWorld = inverseAffine(s.toMesh);
     for (int frame = 0; frame < frameCount; ++frame) {
         if (frame < s.firstFrame) {
-            const auto pose = skinPalette(object, frame, s.scene.fps);
+            auto pose = skinPalette(object, frame, s.scene.fps);
             transforms.insert(transforms.end(), pose.begin(), pose.end());
         } else {
             const auto sample = static_cast<size_t>(std::round((frame - s.firstFrame) * tickRate / s.scene.fps));

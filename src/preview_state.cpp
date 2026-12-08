@@ -156,7 +156,8 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
                  << ",\"area_size\":[" << light.areaSize[0] << ',' << light.areaSize[1] << "]}";
         }
         if (object.skin) {
-            json << ",\"character\":{\"clip\":";
+            json << ",\"character\":{\"auto_ragdoll\":" << (object.skin->autoRagdoll ? "true" : "false")
+                 << ",\"clip\":";
             if (object.skinPlacement) {
                 const auto& placement = *object.skinPlacement;
                 json << jsonString(object.skin->clips[placement.clip].name)

@@ -49,6 +49,9 @@ target_sources(toyfix PRIVATE
     src/renderer.cpp
     src/clip_library.cpp
     src/record_set.cpp
+    src/body_settings.cpp
+    src/auto_ragdoll.cpp
+    src/body_editor.cpp
     src/spline.cpp
     src/sequence.cpp
     src/scene.cpp

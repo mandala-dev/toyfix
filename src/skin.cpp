@@ -18,7 +18,7 @@ void readSkins(Scene& scene, std::istream& in) {
     int version, count;
     read(in, version);
     read(in, count);
-    if ((version < 1 || version > 3) || count < 0 || static_cast<size_t>(count) > scene.objects.size())
+    if ((version < 1 || version > 4) || count < 0 || static_cast<size_t>(count) > scene.objects.size())
         throw std::runtime_error("Invalid character section");
     for (int i = 0; i < count; ++i) {
         size_t node, points, clips;
@@ -119,6 +119,27 @@ void readSkins(Scene& scene, std::istream& in) {
                 skin->controls.push_back(std::move(control));
             }
         }
+        if (version >= 4) {
+            size_t n;
+            read(in, n);
+            read(in, skin->autoRagdoll);
+            if ((n && n != skin->bones) || (!n && skin->autoRagdoll))
+                throw std::runtime_error("Invalid bind skeleton");
+            for (size_t i = 0; i < n; ++i) {
+                BindBone b;
+                read(in, std::quoted(b.name));
+                read(in, b.parent);
+                read(in, b.mode);
+                if (b.parent < -1 || b.parent >= int(n) || b.mode < 0 || b.mode > 2)
+                    throw std::runtime_error("Invalid bone link");
+                for (float &v : b.pivot) {
+                    read(in, v);
+                    if (!std::isfinite(v))
+                        throw std::runtime_error("Invalid bind pivot");
+                }
+                skin->skeleton.push_back(std::move(b));
+            }
+        }
         object.skin = std::move(skin);
     }
 }
@@ -127,7 +148,8 @@ void writeSkins(const Scene& scene, std::ostream& out) {
     const auto count = std::count_if(scene.objects.begin(), scene.objects.end(),
                                      [](const auto& object) { return object.skin != nullptr; });
     if (!count) return;
-    out << "SKINS 3 " << count << '\n';
+    const bool skeletons=std::any_of(scene.objects.begin(),scene.objects.end(),[](const auto& o){return o.skin && !o.skin->skeleton.empty();});
+    out << "SKINS " << (skeletons?4:3) << " " << count << '\n';
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         const auto& object = scene.objects[i];
         if (!object.skin) continue;
@@ -158,6 +180,15 @@ void writeSkins(const Scene& scene, std::ostream& out) {
             for (const auto bone : control.bones) out << ' ' << bone;
             for (const float value : control.inverseBind) out << ' ' << value;
             out << '\n';
+        }
+        if (skeletons) {
+            out << skin.skeleton.size() << ' ' << skin.autoRagdoll << '\n';
+            for (const auto &b : skin.skeleton) {
+                out << std::quoted(b.name) << ' ' << b.parent << ' ' << b.mode;
+                for (float v : b.pivot)
+                    out << ' ' << v;
+                out << '\n';
+            }
         }
     }
 }

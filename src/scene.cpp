@@ -363,6 +363,40 @@ Scene Scene::load(const fs::path& path) {
         }
         hasTrailer=static_cast<bool>(in>>magic);
     }
+    if (hasTrailer && magic == "BODIES") {
+        size_t count;
+        read(in, count);
+        if (count > scene.objects.size())
+            throw std::runtime_error("Invalid body count");
+        for (size_t i = 0; i < count; ++i) {
+            size_t index;
+            read(in, index);
+            auto &field = scene.objects.at(index).physics;
+            if (field)
+                throw std::runtime_error("Duplicate physics body");
+            field = BodySettings::read(in);
+        }
+        hasTrailer = static_cast<bool>(in >> magic);
+    }
+    if (hasTrailer && magic == "RELEASES") {
+        size_t count;
+        read(in, count);
+        if (count > scene.objects.size())
+            throw std::runtime_error("Invalid release count");
+        for (size_t n = 0; n < count; ++n) {
+            size_t i;
+            read(in, i);
+            auto &o = scene.objects.at(i);
+            ReleaseCue cue;
+            read(in, cue.frame);
+            read(in, std::quoted(cue.contact));
+            if (o.release || (cue.frame == -1) != !cue.contact.empty() || cue.frame < -1 ||
+                cue.frame > scene.end - scene.start)
+                throw std::runtime_error("Invalid release cue");
+            o.release = std::move(cue);
+        }
+        hasTrailer = bool(in >> magic);
+    }
     if (hasTrailer) {
         if (magic != "SETTINGS") throw std::runtime_error("Unexpected data after scene");
         scene.settings.read(in,fs::absolute(path).lexically_normal().parent_path());
@@ -537,6 +571,24 @@ void Scene::save(const fs::path& path) const {
     if(splineCount) {
         out<<"SPLINES "<<splineCount<<'\n';
         for(size_t i=0;i<objects.size();++i) if(objects[i].spline) out<<i<<'\n';
+    }
+    auto bodies =
+        std::count_if(objects.begin(), objects.end(), [](const auto &o) { return bool(o.physics); });
+    if (bodies) {
+        out << "BODIES " << bodies << '\n';
+        for (size_t i = 0; i < objects.size(); ++i)
+            if (objects[i].physics) {
+                out << i << ' ';
+                objects[i].physics->write(out);
+                out << '\n';
+            }
+    }
+    auto cues = std::count_if(objects.begin(), objects.end(), [](const auto &o) { return bool(o.release); });
+    if (cues) {
+        out << "RELEASES " << cues << '\n';
+        for (size_t i = 0; i < objects.size(); ++i)
+            if (auto &cue = objects[i].release)
+                out << i << ' ' << cue->frame << ' ' << std::quoted(cue->contact) << '\n';
     }
     settings.write(out,sceneDirectory);
     out.close();

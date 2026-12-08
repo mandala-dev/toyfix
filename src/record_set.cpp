@@ -1,3 +1,4 @@
+#include "skin.hpp"
 #include "record_set.hpp"
 #include "interactive_scene.hpp"
 #include <algorithm>
@@ -14,9 +15,13 @@ std::set<std::string> RecordCandidates::resolve(const RecordSet& choice) const {
 RecordCandidates recordCandidates(const Scene& scene, const fs::path& path, const InteractiveSpec& spec,
                                   std::optional<PhysicsEngine> engine) {
     RecordCandidates result;
-    if (engine.value_or(spec.physicsEngine)!=PhysicsEngine::bullet3) {
+    auto generated=std::find_if(scene.objects.begin(),scene.objects.end(),[](const auto& o){return o.skin && o.skin->autoRagdoll;});
+    if (engine.value_or(generated!=scene.objects.end() && spec.physics.empty()?PhysicsEngine::bullet3:spec.physicsEngine)!=PhysicsEngine::bullet3) {
         result.hint="Take recording requires Bullet3";
         return result;
+    }
+    if(generated!=scene.objects.end()){
+        result.ragdoll=generated->bindingName();result.reasons.emplace(result.ragdoll,"skeletal fall");return result;
     }
     auto ragdollPath=path;
     std::ifstream rig(ragdollPath += ".ragdoll");

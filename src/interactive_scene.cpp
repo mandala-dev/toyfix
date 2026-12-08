@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "interactive_scene.hpp"
 
 InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs::path>* lookLines) {
@@ -40,6 +41,7 @@ InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs:
                 const auto engine = parsePhysicsEngine(value);
                 if (!engine) fail();
                 result.physicsEngine = *engine;
+                result.explicitPhysicsEngine = true;
             } else if (key == "physics_speed") {
                 std::istringstream input(value);
                 input.imbue(std::locale::classic());
@@ -249,4 +251,66 @@ std::map<std::string,std::set<std::string>> InteractiveSpec::playTargets() const
         }
     }
     return targets;
+}
+
+const PhysicsCollider *InteractiveSpec::colliderFor(const Object &node) const {
+    auto it = physics.find(node.bindingName());
+    if (it == physics.end())
+        it = physics.find(node.name);
+    return it == physics.end() ? nullptr : &it->second;
+}
+
+std::set<size_t> InteractiveSpec::addBodies(InteractivePhysics &simulation, const Scene &scene,
+                                            int frame) const {
+    if (physics.size() > 128)
+        throw std::runtime_error("At most 128 interactive colliders are supported");
+    std::map<size_t, const PhysicsCollider *> bodies;
+    std::vector<std::pair<size_t, const PhysicsCollider *>> ordered;
+    for (const auto &binding : physics) {
+        const auto &name = binding.first;
+        const auto &collider = binding.second;
+        auto it = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object &o) {
+            return o.matchesSidecarName(name) && (collider.body == "static" || !o.batches.empty());
+        });
+        if (it == scene.objects.end())
+            throw std::runtime_error("Interaction node not found: " + name);
+        const auto node = size_t(it - scene.objects.begin());
+        ordered.emplace_back(node, &collider);
+        if (!bodies.emplace(node, &collider).second)
+            throw std::runtime_error("Multiple colliders target " + name);
+    }
+    std::set<size_t> ancestors;
+    // Preserve the established name order when inserting bodies into the solver.
+    for (const auto &[node, collider] : ordered) {
+        for (int p = scene.objects[node].parent; p >= 0; p = scene.objects[p].parent) {
+            auto parent = bodies.find(p);
+            if (parent != bodies.end() && parent->second->body != "static")
+                throw std::runtime_error("A physics collider cannot be parented to a moving body");
+            ancestors.insert(p);
+        }
+        ancestors.insert(node);
+        simulation.add(scene, node, frame, collider->body == "dynamic", *collider);
+    }
+    return ancestors;
+}
+
+void InteractiveSpec::applyBodyEdits(const Scene &scene) {
+    bool firstBodies = physics.empty();
+    for (const auto &node : scene.objects) {
+        if (!node.physics)
+            continue;
+        auto at = physics.find(node.bindingName());
+        if (at == physics.end())
+            at = physics.find(node.name);
+        if (node.physics->body == "none") {
+            if (at != physics.end())
+                physics.erase(at);
+        } else {
+            if (at == physics.end())
+                at = physics.try_emplace(node.bindingName()).first;
+            static_cast<BodySettings &>(at->second) = *node.physics;
+        }
+    }
+    if (firstBodies && !physics.empty() && !explicitPhysicsEngine)
+        physicsEngine = PhysicsEngine::bullet3;
 }

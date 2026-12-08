@@ -616,7 +616,8 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
           const std::vector<std::pair<int, bool>>* secondarySelection,
           bool exporting, const SkinPoseOverride* skinOverride,
           const MaterialFrames* runMaterialFrames, bool applyPostprocess, bool renderInspectionView, bool showLocalAxes) const {
-    const bool picking = pass != RenderPass::scene;
+    const bool picking = pass == RenderPass::objectIds || pass == RenderPass::vertexDepth;
+    auto visible = [&](size_t i) { return pass != RenderPass::isolatedSkin || (skinOverride && skinOverride->node == i); };
     const bool depthPicking = pass == RenderPass::vertexDepth;
     auto overrideFor = [&](size_t i) { return runLooks ? (*runLooks)[i] : nullptr; };
     auto materialFor = [&](const Object& object) -> const Material* {
@@ -625,6 +626,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     if (!picking) {
         for (size_t i = 0; i < scene.objects.size(); ++i) {
             const auto& object = scene.objects[i];
+            if (!visible(i)) continue;
             if (const auto* look = overrideFor(i)) {
                 if (look->shader) look->shader->prepare(runFrame, look->material);
             }
@@ -646,9 +648,13 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     if (!picking) setLights(poses, camera.view);
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         const auto& object = scene.objects[i];
-        if (!object.skin) continue;
+        if (!object.skin || !visible(i)) continue;
         auto palette = skinOverride && skinOverride->node == i ?
             skinOverride->palette : skinPalette(object, frame, scene.fps);
+        if (skinOverride && skinOverride->node == i && skinOverride->releaseWorld) {
+            const auto toCurrentMesh = compose(inverseAffine(poses[i]), *skinOverride->releaseWorld);
+            for (auto& bone : palette) bone = compose(toCurrentMesh, bone);
+        }
         applySkinControls(scene, i, poses, palette);
         for (const auto& batch : object.batches) {
             if (!batch.skinVertices) continue;
@@ -666,6 +672,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     };
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         const auto& object = scene.objects[i];
+        if (!visible(i)) continue;
         const auto modelView = compose(camera.view, poses[i]);
         const auto* look = overrideFor(i);
         const auto* material = look ? look->material : materialFor(object);

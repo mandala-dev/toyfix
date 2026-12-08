@@ -19,6 +19,14 @@ Release checklist from 0.5 to 0.9
   choose a camera and scrub the take. Check that HUD touches leave the
   selection and view alone. Repeat the workflow with a keyboard.
 
+- [x] Rebuild the crate-on-lift bodies from geometry and animation using
+  the keyboard, mouse, and simulated touch. Check exact numeric input,
+  collider handles, discard, undo, recording, and reopen.
+- [ ] Repeat body editing on an attached Android device in split screen.
+- [ ] Audit complete input paths for UV editing, naming a pose clip,
+  changing a material value, and exporting a movie. Exercise opening,
+  editing, accepting, cancelling, and undoing wherever applicable.
+
 0.8 — Rehearse the Play release
 - [x] Build and validate the first signed, non-debuggable internal testing AAB
   for dev.mandala.toyfix. Keep the sideload APK as a separate build.

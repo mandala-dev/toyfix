@@ -10,9 +10,7 @@
 
 class btDiscreteDynamicsWorld;
 
-struct PhysicsCollider {
-    using Vector = std::array<float, 3>;
-    enum class Shape { box, sphere, capsule, cylinder, plane };
+struct PhysicsCollider : BodySettings {
     struct Box { Vector size, offset; };
     struct Joint {
         enum class Kind { hinge, ball, slider, fixed };
@@ -21,17 +19,14 @@ struct PhysicsCollider {
         std::array<float, 2> limits{};
     };
 
-    std::string body;
-    Shape shape = Shape::box;
-    Vector size{};
     std::optional<Box> extraBox;
     std::optional<Joint> joint;
-    std::optional<Vector> velocity, spin, push, linearFactor, angularFactor;
+    std::optional<Vector> velocity, spin, linearFactor, angularFactor;
     std::optional<Vector> resetBounds;
-    std::optional<float> friction, restitution, density, ccdRadius;
+    std::optional<float> ccdRadius;
     std::optional<unsigned> layers;
-    bool sensor = false, localPush = false;
-    bool startsKinematic() const { return body == "kinematic" || body == "switchable"; }
+    bool sensor = false;
+
 };
 
 struct HingeMaterialDriver {
@@ -50,6 +45,7 @@ public:
     btDiscreteDynamicsWorld* bulletWorld();
     void add(const Scene& scene, size_t node, int frame, bool dynamic, const PhysicsCollider& collider);
     void push(size_t node, bool playing);
+    bool touching(size_t a,size_t b);
     void addLoop(const Scene& scene, size_t node, const AnimationClip& clip, int blendMs);
     void addContactHandoff(size_t source, size_t target);
     void addAimOnSettle(size_t source, size_t target, int durationMs, int waitMs);

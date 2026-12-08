@@ -61,6 +61,17 @@ TOOLS = {
         tool("set_frame", "Pause and seek to an absolute Blender frame number.", {"frame": {"type": "integer"}}),
         tool("set_playing", "Play or pause the single camera and shader timeline.", {"playing": {"type": "boolean"}}),
         tool("select_mesh", "Select a scene node by its exact name, or pass null to clear selection.", {"name": OPTIONAL_TEXT}),
+        tool("test_drop", "Preview a generated ragdoll on an isolated floor.", {"name": TEXT}),
+        tool("set_drop_bone", "Adjust a named preview bone and retest the fit.", {"name": TEXT, "separate": {"type": "boolean"}}),
+        tool("keep_drop", "Keep the preview rig and optionally place the pose at a zero-based sample.", {"sample": FRAME}, optional=("sample",)),
+        tool("cancel_drop", "Discard the Test Drop preview."),
+        tool("set_release_cue", "Release a mesh or ragdoll at an absolute movie frame or on contact with a named collider. Omit both to clear.", {"name": TEXT, "frame": FRAME, "contact": TEXT}, optional=("frame","contact")),
+        tool("get_body", "Inspect a mesh's effective rigid body settings.", {"name":TEXT}, read_only=True),
+        tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Optional properties use solver defaults when omitted.",
+             {"name":TEXT,"body":{"type":"string","enum":["none","static","dynamic","kinematic","switchable"]},
+              "shape":{"type":"string","enum":["box","sphere","capsule","cylinder","plane"]},"size":VECTOR3,
+              "friction":NUMBER,"bounce":NUMBER,"density":NUMBER,"push":VECTOR3,"local_push":{"type":"boolean"}},
+             optional=("friction","bounce","density","push","local_push")),
         tool("add_spline", "Create and select an editor spline through ordered world-space control points.",
              {"name": TEXT, "points": {"type":"array","minItems":2,"items":VECTOR3}}),
         tool("bake_spline", "Place an editable one-key-per-frame pose clip on a target node over an inclusive absolute frame range.",
@@ -294,6 +305,34 @@ class ToyFix:
             return self.request(name, f'{quoted_token(args["clip"])} {quoted_token(args["node"] or "")} {args["frame"]}')
         if name == "move_clip":
             return self.request(name, f'{args["index"]} {args["frame"]}')
+        if name == "test_drop":
+            return self.request(name, quoted_token(args["name"]))
+        if name == "set_drop_bone":
+            return self.request(name, f'{quoted_token(args["name"])} {int(args["separate"])}')
+        if name == "keep_drop":
+            return self.request(name, str(args.get("sample", -1)))
+        if name == "cancel_drop":
+            return self.request(name)
+        if name == "set_release_cue":
+            if "contact" in args and "frame" in args:
+                raise ValueError("Choose either a frame or a contact source")
+            cue = "clear"
+            if "contact" in args:
+                cue = "contact " + quoted_token(args["contact"])
+            elif "frame" in args:
+                cue = "frame " + str(args["frame"])
+            return self.request(name, quoted_token(args["name"]) + " " + cue)
+        if name == "get_body":
+            return self.request(name, quoted_token(args["name"]))
+        if name == "set_body":
+            shape = ["box", "sphere", "capsule", "cylinder", "plane"].index(args["shape"])
+            fields = [quoted_token(args["name"]), args["body"], shape, *args["size"], int("push" in args),
+                      *args.get("push", []), int(args.get("local_push", False))]
+            for key in ("friction", "bounce", "density"):
+                fields.append(int(key in args))
+                if key in args:
+                    fields.append(args[key])
+            return self.request(name, " ".join(map(str, fields)))
         if name == "add_spline":
             points=args["points"]
             return self.request(name, " ".join([quoted_token(args["name"]),str(len(points)),*(str(v) for p in points for v in p)]))

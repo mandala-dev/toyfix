@@ -66,29 +66,16 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
         looks[channel.target] = &channel.looks[channel.active];
         channels.emplace(name, std::move(channel));
     }
-    std::set<size_t> dynamicNodes;
-    if (!spec.physics.empty()) {
-        if (spec.physics.size() > 128) throw std::runtime_error("At most 128 interactive colliders are supported");
-        activeEngine = engineOverride.value_or(spec.physicsEngine);
+    int generated=-1;
+    for(size_t i=0;i<renderer.scene.objects.size();++i){
+        const auto& o=renderer.scene.objects[i];if(!o.skin || !o.skin->autoRagdoll)continue;
+        if(generated>=0)throw std::runtime_error("Choose one active ragdoll per scene");
+        generated=int(i);
+    }
+    if (!spec.physics.empty() || generated>=0) {
+        activeEngine = engineOverride.value_or(spec.physics.empty() && generated>=0?PhysicsEngine::bullet3:spec.physicsEngine);
         physics = std::make_unique<InteractivePhysics>(*activeEngine, looks.size(), spec.physicsSpeed);
-        std::set<size_t> bound;
-        for (const auto& [name, collider] : spec.physics) {
-            const auto node = findNode(name, collider.body != "static");
-            if (!bound.insert(node).second) throw std::runtime_error("Multiple colliders target " + name);
-            if (collider.body != "static") dynamicNodes.insert(node);
-        }
-        for (const auto& [name, collider] : spec.physics) {
-            const bool dynamic = collider.body == "dynamic";
-            const auto node = findNode(name, dynamic);
-            for (int parent = renderer.scene.objects[node].parent; parent >= 0;
-                 parent = renderer.scene.objects[parent].parent) {
-                if (dynamicNodes.count(parent))
-                    throw std::runtime_error("A physics collider cannot be parented to a dynamic body");
-                colliderAncestors.insert(parent);
-            }
-            colliderAncestors.insert(node);
-            physics->add(renderer.scene, node, frame, dynamic, collider);
-        }
+        colliderAncestors = spec.addBodies(*physics,renderer.scene,frame);
     }
     // A constraint reads the final positions of its parent and its target.
     std::map<size_t, size_t> pending;
@@ -227,6 +214,7 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
             if (!binding.empty()) throw std::runtime_error("Duplicate mouse handler for " + event[1]);
             binding = event;
         }
+        script->validateSensors(spec);
         for(const auto& key:script->sensors)
             scriptSensors.push_back({findNode(key[1],true),findNode(key[2],false),key});
         for (const auto& event : script->completions) {
@@ -236,7 +224,29 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
         }
         fixedClipClock = true;
         script->event({"start"},*this,frame);
-    } else ragdoll = InteractiveRagdoll::load(renderer.scene, scenePath, spec.physics, physics ? physics->bulletWorld() : nullptr, recordRig);
+    }
+    if (generated >= 0)
+        ragdoll = InteractiveRagdoll::generated(renderer.scene, generated, physics->bulletWorld(), recordRig);
+    else if (!script)
+        ragdoll = InteractiveRagdoll::load(renderer.scene, scenePath, spec.physics,
+                                           physics ? physics->bulletWorld() : nullptr, recordRig);
+    for (size_t i = 0; i < renderer.scene.objects.size(); ++i) {
+        const auto &node = renderer.scene.objects[i];
+        if (!node.release)
+            continue;
+        bool rig = ragdoll && ragdoll->nodeName() == node.name;
+        const auto *collider = spec.colliderFor(node);
+        if (!physics || activeEngine != PhysicsEngine::bullet3 ||
+            (!rig && (!collider || collider->body != "switchable")))
+            throw std::runtime_error("Release needs a Bullet3 switchable body or ragdoll: " + node.name);
+        int source = -1;
+        if (!node.release->contact.empty()) {
+            source = int(findNode(node.release->contact, false));
+            if (!spec.colliderFor(renderer.scene.objects[source]) || size_t(source) == i)
+                throw std::runtime_error("Contact release needs a distinct collider");
+        }
+        armed.push_back({i, source, node.release->frame, rig});
+    }
 }
 
 InteractiveRun::Action InteractiveRun::bindClip(const Scene& scene,const std::string& name,size_t target) const {
@@ -285,7 +295,7 @@ std::string InteractiveRun::inspectRules() const {
 
 bool InteractiveRun::animated() const { return !channels.empty() || !materialDrivers.empty(); }
 bool InteractiveRun::needsTick() const {
-    return !scriptTimers.pending().empty() || (script && physics) || !lookAt.empty() || rules || ragdollActive() || (physics && physics->awake()) || animated() || std::any_of(playback.begin(), playback.end(),
+    return !armed.empty() || ragdollActive() || !scriptTimers.pending().empty() || (script && physics) || !lookAt.empty() || rules || (physics && physics->awake()) || animated() || std::any_of(playback.begin(), playback.end(),
         [](const auto& entry) { return entry.second.clip != nullptr; });
 }
 
@@ -305,10 +315,16 @@ void InteractiveRun::clearRuleInput(int frame) {
     while (!heldScriptKeys.empty()) ruleKey(*heldScriptKeys.begin(), false, frame);
 }
 
+bool InteractiveRun::releaseTarget(size_t target,int frame,bool playing){
+    if(ragdoll && ragdoll->trigger(target,frame,playing))return true;
+    if(physics)physics->push(target,playing);
+    return false;
+}
+
 bool InteractiveRun::press(size_t mesh, int frame, bool playing) {
     if (heldMesh) return false;
-    if (ragdoll && ragdoll->trigger(mesh, frame, playing)) return true;
-    if (physics) physics->push(mesh, playing);
+    armed.erase(std::remove_if(armed.begin(),armed.end(),[&](const auto& cue){return cue.target==mesh;}),armed.end());
+    if(releaseTarget(mesh,frame,playing))return true;
     const auto action = pressActions.find(mesh);
     const auto events = meshEvents.find(mesh);
     if (action == pressActions.end() && !releaseActions.count(mesh) && events == meshEvents.end()) return false;
@@ -415,7 +431,25 @@ bool InteractiveRun::tick(const Scene& scene, int frame, bool playing, bool sing
         return updateLookAt(scene, physics && physics->animationFrame() ?
                             static_cast<int>(*physics->animationFrame()) : frame);
     };
-    if (skinOverride() && (ragdollActive() || physics->awake() || afterStep)) {
+    if (!armed.empty()) {
+        afterStep = [&, events = std::move(afterStep)](float dt) {
+            bool changed = events && events(dt);
+            int at = physics->animationFrame() ? int(*physics->animationFrame()) : frame;
+            for (auto it = armed.begin(); it != armed.end();) {
+                bool fire = it->contact < 0 ? at >= it->frame
+                            : it->ragdoll   ? ragdoll->touches(it->contact, at)
+                                            : physics->touching(it->contact, it->target);
+                if (fire) {
+                    releaseTarget(it->target, at, playing);
+                    it = armed.erase(it);
+                    changed = true;
+                } else
+                    ++it;
+            }
+            return changed;
+        };
+    }
+    if (ragdoll && (ragdollActive() || physics->awake() || afterStep)) {
         afterStep = [this, events = std::move(afterStep)](float dt) {
             const bool changed = events && events(dt);
             return ragdoll->afterPhysicsStep() || changed;
@@ -438,7 +472,8 @@ bool InteractiveRun::tick(const Scene& scene, int frame, bool playing, bool sing
 int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& path,
                      std::optional<PhysicsEngine> engine, const std::string& name, int triggerFrame) {
     const auto& scene = renderer.scene;
-    const auto spec = InteractiveSpec::load(fs::path(path) += ".inter");
+    auto spec = InteractiveSpec::load(fs::path(path) += ".inter");
+    spec.applyBodyEdits(scene);
     InteractiveRun simulation(renderer, path, spec, 0, engine, false);
     if (!simulation.hasRagdoll()) throw std::runtime_error("The scene needs a ragdoll binding");
     const auto rig = std::find_if(movie.objects.begin(), movie.objects.end(), [&](const Object& o) {
