@@ -11,3 +11,9 @@ physics:
     body: dynamic
     box: 0.62 0.62 0.62
     push: 1.6 0 -0.5
+  Left_Guide:
+    body: static
+    box: 0.15 2.7 0.18
+  Right_Guide:
+    body: static
+    box: 0.15 2.7 0.18
