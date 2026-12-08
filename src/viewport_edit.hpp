@@ -10,6 +10,8 @@ struct ScreenAxisDrag {
 
 struct ProjectedPoint { float x, y, depth; };
 
+std::optional<ProjectedPoint> projectMeshPoint(const MeshPoint& point, const Matrix& clip, Viewport view);
+
 struct VertexSnapDrag {
     std::optional<ProjectedPoint> marker;
 

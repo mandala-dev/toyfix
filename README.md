@@ -250,6 +250,8 @@ other scene geometry. Press **Tab** again to return to object mode. Saved
 scenes and new Blender exports keep triangle and quad faces in ToyFix v3.
 Older scenes still load. Try `examples/quad-panel.toyfix`.
 
+Use **Tab** or the toolbar’s connected-points icon on a spline to edit its control points. Click or tap a point, or cycle with **[** and **]**. Move it with **M** or the move gizmo. **Tab** returns to the spline. The adjacent trash icon or **X** deletes the selected object or active spline point. Undo restores it.
+
 ### Keyframe animation
 
 Save writes node and material keys to `scene.toyfix.animation.yaml`. Node

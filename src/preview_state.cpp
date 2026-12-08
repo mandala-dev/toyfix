@@ -144,7 +144,7 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
         json << ",\"parent\":";
         if (object.parent < 0) json << "null";
         else json << jsonString(scene.objects[object.parent].name);
-        json << ",\"kind\":" << jsonString(object.isCamera() ? "camera" : object.light ? "light" :
+        json << ",\"kind\":" << jsonString(object.spline ? "spline" : object.isCamera() ? "camera" : object.light ? "light" :
                                                    object.batches.empty() ? "empty" : "mesh");
         json << ",\"material\":" << (object.material.empty() ? "null" : jsonString(object.material));
         if (object.light) {

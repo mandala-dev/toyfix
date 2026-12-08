@@ -61,6 +61,10 @@ TOOLS = {
         tool("set_frame", "Pause and seek to an absolute Blender frame number.", {"frame": {"type": "integer"}}),
         tool("set_playing", "Play or pause the single camera and shader timeline.", {"playing": {"type": "boolean"}}),
         tool("select_mesh", "Select a scene node by its exact name, or pass null to clear selection.", {"name": OPTIONAL_TEXT}),
+        tool("add_spline", "Create and select an editor spline through ordered world-space control points.",
+             {"name": TEXT, "points": {"type":"array","minItems":2,"items":VECTOR3}}),
+        tool("bake_spline", "Place an editable one-key-per-frame pose clip on a target node over an inclusive absolute frame range.",
+             {"spline":TEXT, "target":TEXT, "start":FRAME, "end":FRAME, "track_location":{"type":"boolean"}, "track_rotation":{"type":"boolean"}}),
         tool("add_primitive", "Create and select a primitive at the active node origin, or at the world origin with no selection. Dimensions are local X/Y/Z extents. Plane and Disc use X/Z.",
              {"kind": {"type": "string", "enum": ["Plane", "Box", "Cylinder", "Torus", "Disc"]},
               "dimensions": VECTOR3}),
@@ -150,6 +154,11 @@ def validate(name, arguments):
                 valid = spec["minimum"] <= value <= spec["maximum"]
         elif expected == "array" and spec["items"]["type"] == "string":
             valid = isinstance(value,list) and all(isinstance(v,str) and v and not any(c in v for c in "\0\r\n") for v in value)
+        elif spec.get("items") == VECTOR3:
+            valid = (isinstance(value, list) and 2 <= len(value) <= 0xffffff
+                     and all(isinstance(point, list) and len(point) == 3
+                             and all(type(v) in (float, int) and abs(v) <= 1e30 and math.isfinite(v)
+                                     for v in point) for point in value))
         elif expected == "array":
             valid = (isinstance(value, list) and spec["minItems"] <= len(value) <= spec["maxItems"]
                      and all(type(item) in (float, int) and abs(item) <= 1e30 and math.isfinite(item)
@@ -285,6 +294,11 @@ class ToyFix:
             return self.request(name, f'{quoted_token(args["clip"])} {quoted_token(args["node"] or "")} {args["frame"]}')
         if name == "move_clip":
             return self.request(name, f'{args["index"]} {args["frame"]}')
+        if name == "add_spline":
+            points=args["points"]
+            return self.request(name, " ".join([quoted_token(args["name"]),str(len(points)),*(str(v) for p in points for v in p)]))
+        if name == "bake_spline":
+            return self.request(name, " ".join([quoted_token(args["spline"]),quoted_token(args["target"]),str(args["start"]),str(args["end"]),str(int(args["track_location"])),str(int(args["track_rotation"]))]))
         if name == "add_primitive":
             return self.request(name, " ".join([args["kind"], *map(str, args["dimensions"])]))
         if name == "add_rectangle":

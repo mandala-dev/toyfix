@@ -1,3 +1,4 @@
+#include "spline.hpp"
 #include "renderer.hpp"
 #include <bitgui/canvas.hpp>
 #include "skin.hpp"
@@ -467,7 +468,8 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         if (static_cast<int>(i) == inspected) continue;
         const auto& node = scene.objects[i];
-        if (!node.isCamera() && !node.light) continue;
+        const bool control=isSplinePoint(scene,int(i));
+        if (!node.isCamera() && !node.light && !node.spline && !control) continue;
         auto modelView = compose(camera.view, poses[i]);
         // A camera created from this view is initially at the viewer's eye.
         if (node.isCamera() && std::hypot(modelView[12], modelView[13], modelView[14]) < .01f) continue;
@@ -482,7 +484,13 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
                 if (rays) lines.insert(lines.end(), {origin, corners[j]});
             }
         };
-        if (node.isCamera()) {
+        if (node.spline) {
+            const auto path=splinePath(scene,int(i),poses);
+            modelView=camera.view;
+            for(size_t j=1;j<path.size();++j) lines.insert(lines.end(),{path[j-1],path[j]});
+        } else if(control) {
+            lines={{{-.1f,0,0}},{{.1f,0,0}},{{0,-.1f,0}},{{0,.1f,0}},{{0,0,-.1f}},{{0,0,.1f}}};
+        } else if (node.isCamera()) {
             const auto& lens = node.projectionAt(frame);
             const float aspect = std::abs(lens[0]) > .0001f ? std::abs(lens[5] / lens[0]) : 1;
             const float w = .28f * std::min(1.f, aspect);
@@ -513,31 +521,34 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
         // Measure the oriented symbol at the anchor depth in framebuffer pixels.
         // Node and parent scale must not change the size of an editor handle.
         const auto anchor = compose(camera.projection, modelView);
-        if (anchor[15] <= 0 || std::abs(anchor[14]) > anchor[15]) continue;
-        for (int axis = 0; axis < 3; ++axis) {
-            float* col = modelView.data() + 4 * axis;
-            const float length = std::hypot(col[0], col[1], col[2]);
-            if (length > 0) for (int j = 0; j < 3; ++j) col[j] /= length;
-        }
-        auto projected = compose(camera.projection, modelView);
-        float left = 0, right = 0, bottom = 0, top = 0;
-        for (const auto& p : lines) {
-            const float x = projected[0]*p[0] + projected[4]*p[1] + projected[8]*p[2];
-            const float y = projected[1]*p[0] + projected[5]*p[1] + projected[9]*p[2];
-            left = std::min(left, x); right = std::max(right, x);
-            bottom = std::min(bottom, y); top = std::max(top, y);
-        }
-        const float span = std::max((right-left)*view.width, (top-bottom)*view.height);
-        if (!(span > 0)) continue;
-        const float factor = 2 * anchor[15] * gizmoPixels(view) / span;
-        // Project the whole icon at its anchor's W, like an orthographic
-        // miniature. Retain the local depth gradient for scene occlusion.
-        for (int axis = 0; axis < 3; ++axis) {
-            float* column = projected.data() + axis*4;
-            column[0] *= factor;
-            column[1] *= factor;
-            column[2] = factor * (column[2] - anchor[14]/anchor[15] * column[3]);
-            column[3] = 0;
+        auto projected=anchor;
+        if(!node.spline) {
+            if (anchor[15] <= 0 || std::abs(anchor[14]) > anchor[15]) continue;
+            for (int axis = 0; axis < 3; ++axis) {
+                float* col = modelView.data() + 4 * axis;
+                const float length = std::hypot(col[0], col[1], col[2]);
+                if (length > 0) for (int j = 0; j < 3; ++j) col[j] /= length;
+            }
+            projected = compose(camera.projection, modelView);
+            float left = 0, right = 0, bottom = 0, top = 0;
+            for (const auto& p : lines) {
+                const float x = projected[0]*p[0] + projected[4]*p[1] + projected[8]*p[2];
+                const float y = projected[1]*p[0] + projected[5]*p[1] + projected[9]*p[2];
+                left = std::min(left, x); right = std::max(right, x);
+                bottom = std::min(bottom, y); top = std::max(top, y);
+            }
+            const float span = std::max((right-left)*view.width, (top-bottom)*view.height);
+            if (!(span > 0)) continue;
+            const float factor = 2 * anchor[15] * (control ? 12.f : gizmoPixels(view)) / span;
+            // Project the whole icon at its anchor's W, like an orthographic
+            // miniature. Retain the local depth gradient for scene occlusion.
+            for (int axis = 0; axis < 3; ++axis) {
+                float* column = projected.data() + axis*4;
+                column[0] *= factor;
+                column[1] *= factor;
+                column[2] = factor * (column[2] - anchor[14]/anchor[15] * column[3]);
+                column[3] = 0;
+            }
         }
         flatTransform.set(gl, identityMatrix.data(), identityMatrix.data());
         if (picking) {
@@ -555,13 +566,16 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
             triangles.reserve(lines.size() * 3);
             auto ndc = [&](const MeshPoint& p) {
                 MeshPoint out{};
+                float w=projected[3]*p[0]+projected[7]*p[1]+projected[11]*p[2]+projected[15];
+                if(w<=.00001f) return MeshPoint{0,0,-2};
                 for (int k = 0; k < 3; ++k)
                     out[k] = (projected[k]*p[0] + projected[k+4]*p[1] +
-                              projected[k+8]*p[2] + projected[k+12]) / anchor[15];
+                              projected[k+8]*p[2] + projected[k+12]) / w;
                 return out;
             };
             for (size_t j = 0; j < lines.size(); j += 2) {
                 const auto a = ndc(lines[j]), b = ndc(lines[j+1]);
+                if(node.spline && (a[2]<-1 || b[2]<-1)) continue;
                 const float dx = (b[0]-a[0])*view.width, dy = (b[1]-a[1])*view.height;
                 const float length = std::hypot(dx, dy);
                 if (length < .0001f) continue;
@@ -588,7 +602,7 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
             glDisable(GL_BLEND);
             gl.setVec4(flatColor, .22f, .93f, 1, 1);
         }
-        drawLines(picking ? 5 : 2);
+        drawLines(picking ? (node.spline || control ? 12 : 5) : 2);
     }
     gl.clearLayout();
 }
@@ -601,7 +615,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
           const MeshSelection* meshSelection,
           const std::vector<std::pair<int, bool>>* secondarySelection,
           bool exporting, const SkinPoseOverride* skinOverride,
-          const MaterialFrames* runMaterialFrames, bool applyPostprocess, bool renderInspectionView) const {
+          const MaterialFrames* runMaterialFrames, bool applyPostprocess, bool renderInspectionView, bool showLocalAxes) const {
     const bool picking = pass != RenderPass::scene;
     const bool depthPicking = pass == RenderPass::vertexDepth;
     auto overrideFor = [&](size_t i) { return runLooks ? (*runLooks)[i] : nullptr; };
@@ -789,7 +803,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
         const float inset = arm + 16;
         if (width >= 2*inset && height - previewBar >= 2*inset)
             drawAxes(gl, overlayVertices, flat, wcs, width, height, inset, previewBar + inset, arm);
-        if (selected >= 0) {
+        if (showLocalAxes && selected >= 0) {
             auto lcs = compose(wcs, poses[selected]);
             const auto clip = compose(camera.projection, lcs);
             const float w = clip[15];

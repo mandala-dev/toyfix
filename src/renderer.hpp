@@ -69,5 +69,5 @@ public:
               const std::vector<std::pair<int, bool>>* secondarySelection = nullptr,
               bool exporting = false, const SkinPoseOverride* skinOverride = nullptr,
               const MaterialFrames* runMaterialFrames = nullptr,
-              bool applyPostprocess = false, bool renderInspectionView = false) const;
+              bool applyPostprocess = false, bool renderInspectionView = false, bool showLocalAxes = true) const;
 };

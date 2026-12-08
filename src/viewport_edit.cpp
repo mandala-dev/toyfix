@@ -110,7 +110,7 @@ ScreenAxisDrag projectMoveAxis(const Matrix& parentView, const Matrix& projectio
     return {x, y, direction[3] / w};
 }
 
-static std::optional<ProjectedPoint> projectMeshPoint(const MeshPoint& point, const Matrix& clip, Viewport view) {
+std::optional<ProjectedPoint> projectMeshPoint(const MeshPoint& point, const Matrix& clip, Viewport view) {
     std::array<float, 4> p{};
     for (int row = 0; row < 4; ++row) {
         p[row] = clip[12 + row];

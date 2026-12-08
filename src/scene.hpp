@@ -84,6 +84,7 @@ struct AnimationClip {
 
 AnimationKey sampleAnimation(const std::vector<AnimationKey>& keys, double time,
                              bool smooth = false, const AnimationKey* first = nullptr);
+AnimationKey samplePoseClip(const AnimationClip& clip,int frame,double fps);
 Matrix animationMatrix(const AnimationKey& key);
 
 enum class LightKind { point, directional, spot, area };
@@ -130,6 +131,7 @@ struct Object {
     std::optional<SkinPlacement> skinPlacement;
     std::optional<Light> light;
     std::vector<Matrix> cameraProjections;
+    bool spline = false;
     bool isCamera() const { return !cameraProjections.empty(); }
     const Matrix& projectionAt(int frame) const {
         return cameraProjections.at(cameraProjections.size() == 1 ? 0 : frame);

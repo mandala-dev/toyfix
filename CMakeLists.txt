@@ -49,6 +49,7 @@ target_sources(toyfix PRIVATE
     src/renderer.cpp
     src/clip_library.cpp
     src/record_set.cpp
+    src/spline.cpp
     src/sequence.cpp
     src/scene.cpp
     src/scene_files.cpp

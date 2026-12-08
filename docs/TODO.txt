@@ -60,3 +60,6 @@ Record an Interactive take, then direct the camera in Edit mode
   frame reached by scrubbing matches the same frame in a rendered movie.
 - Start with the Lesson 2 crate handoff. Record a sideways nudge, then cut
   from a wide camera to a close camera just before the crate changes direction.
+
+TBD
+- Consider an optional Reduce Keys command for simplifying baked pose clips.

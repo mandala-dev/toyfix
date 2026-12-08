@@ -7,6 +7,15 @@
 #include <set>
 #include <stdexcept>
 
+AnimationKey samplePoseClip(const AnimationClip& clip,int frame,double fps) {
+    double ms=frame*1000./fps;
+    // Clip key times use whole milliseconds. Recover keys authored on this movie frame exactly.
+    auto nearest=std::lround(ms);
+    auto at=std::lower_bound(clip.keys.begin(),clip.keys.end(),nearest,[](const AnimationKey& k,long t){return k.frame<t;});
+    if(at!=clip.keys.end() && at->frame==nearest) return *at;
+    return sampleAnimation(clip.keys,ms,clip.smooth);
+}
+
 int Scene::clipDuration(const ClipPlacement &p) const {
     if (auto clip = sequence.materialClips.find(p.clip); clip != sequence.materialClips.end())
         return clip->second.duration();
@@ -86,7 +95,7 @@ Matrix Scene::sequencePose(const Object &node, int frame) const {
         } else if (node.matchesSidecarName(clip.node)) {
             const auto& source = clips.at(clip.clip);
             const auto& base = node.poses.empty() ? identityMatrix : node.poses[node.poses.size()==1 ? 0 : frame];
-            return compose(base, animationMatrix(sampleAnimation(source.keys, frame*1000.0/fps, source.smooth)));
+            return compose(base, animationMatrix(samplePoseClip(source,frame,fps)));
         }
         return result;
     }
@@ -112,8 +121,7 @@ Matrix Scene::sequencePose(const Object &node, int frame) const {
                 continue;
             const auto &clip = clips.at(p.clip);
             channels = clip.channels;
-            pose = compose(base, animationMatrix(sampleAnimation(clip.keys, (frame - p.start) * 1000.0 / fps,
-                                                                 clip.smooth)));
+            pose = compose(base, animationMatrix(samplePoseClip(clip,frame-p.start,fps)));
         }
         if ((channels & 1) && p.start >= latest[0]) {
             std::copy_n(pose.begin() + 12, 3, result.begin() + 12);

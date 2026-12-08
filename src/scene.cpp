@@ -352,6 +352,17 @@ Scene Scene::load(const fs::path& path) {
         }
         hasTrailer=static_cast<bool>(in>>magic);
     }
+    if (hasTrailer && magic=="SPLINES") {
+        size_t count; read(in,count);
+        if(count>scene.objects.size()) throw std::runtime_error("Invalid spline count");
+        for(size_t i=0;i<count;++i) {
+            size_t index; read(in,index);
+            auto& o=scene.objects.at(index);
+            if(o.spline || !o.batches.empty() || o.light || o.isCamera()) throw std::runtime_error("Invalid spline node");
+            o.spline=true;
+        }
+        hasTrailer=static_cast<bool>(in>>magic);
+    }
     if (hasTrailer) {
         if (magic != "SETTINGS") throw std::runtime_error("Unexpected data after scene");
         scene.settings.read(in,fs::absolute(path).lexically_normal().parent_path());
@@ -521,6 +532,11 @@ void Scene::save(const fs::path& path) const {
     if(language!=ProjectLanguage::legacy && recordSet) {
         out<<"RECORD_NODES "<<recordSet->size()<<'\n';
         for(const auto& name:*recordSet) out<<std::quoted(name)<<'\n';
+    }
+    const auto splineCount=std::count_if(objects.begin(),objects.end(),[](const auto& o){return o.spline;});
+    if(splineCount) {
+        out<<"SPLINES "<<splineCount<<'\n';
+        for(size_t i=0;i<objects.size();++i) if(objects[i].spline) out<<i<<'\n';
     }
     settings.write(out,sceneDirectory);
     out.close();
