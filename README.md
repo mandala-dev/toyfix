@@ -55,15 +55,14 @@ outside the default discovery paths, pass `-DCMAKE_PREFIX_PATH=/path/to/install`
 The initial phone build targets 64-bit ARM, Android 8.0 (API 26) or newer,
 and OpenGL ES 3.0. It opens the bundled chair scene in landscape and keeps
 the editable project in app-private storage. The editor retains its desktop
-keyboard shortcuts. Orbit is the default in the editor. Hold the mode button beside the
-bottom-left power icon and tap a mesh with a second finger or stylus to select
-it. With one pointer, drag from the mode button onto the mesh and release.
-Double-tap or double-click the button to stay in Select; repeat to return to
-Orbit. In permanent Select, tap the Shift arrow to toggle multi-selection. Picks then
-behave like Shift-clicks. Tap the focus brackets in either mode to frame the
+keyboard shortcuts. Select is the default on every device. Click or tap a mesh to pick it.
+The overlapping squares toggle multi-selection, just like holding Shift while picking.
+Double-tap or double-click the mode button beside Power to switch to Orbit or back to Select.
+In Orbit, hold the mode button and tap a mesh with a second finger or stylus for a temporary pick.
+With one pointer, drag from the mode button onto the mesh and release. Tap the focus brackets in either mode to frame the
 selection, just like **F**. Tap the gamepad at the far right to enter Interactive
 mode (**F5**). Tap the lit gamepad to return to the editor (**Esc**). **Alt+1** chooses Select and **Alt+2** chooses Orbit. **Alt+arrows**
-rotate in Orbit. In either mode, slide two fingers to pan and pinch to zoom.
+rotate in Orbit. In either mode, slide two fingers to pan and pinch to zoom. Hover a mouse or pen over a control for its tooltip. On touch, open **Window > Show control labels** for toolbar captions. **F9**, then **L**, toggles the same setting.
 
 Use Move, Rotate or Scale to start a transform. Pick an optional axis, drag in the viewport, then tap the checkmark to apply or the cross to cancel. Undo and Redo sit beside the transform tools. On narrower windows, look under Transform or the three-dot menu. The menu also opens Add, the scene navigator, Object/Vertex mode, project files and recording. Key appears while editing a pose clip. In Interactive, the bar offers Pause/Resume and single-step for runs that support pausing, plus Restart. A recording has Keep and Discard buttons.
 

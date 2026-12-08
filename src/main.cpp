@@ -20,6 +20,7 @@
 #include "record_set.hpp"
 #include "interactive_scene.hpp"
 #include "fbx_import.hpp"
+#include <bitgui/tooltips.hpp>
 #include "scene_files.hpp"
 #include "scene_history.hpp"
 #include <bitgui/workspace_navigator.hpp>
@@ -2972,6 +2973,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     using Bar = bitgui::ViewportBar;
     bitgui::ViewportBarInput barInput;
+    barInput.select(true);
+    bitgui::Tooltips tips;
+    bool showControlLabels=false;
     bool windowMenu = false, gizmoSetup = false;
     static std::array<bool,3> gizmoTypes{true,false,false};
     auto toggleControls = [&] {
@@ -3061,19 +3065,19 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         return result;
     };
-    enum class SettingControl { snap, aa, setup, scale, rotate, move, back };
+    enum class SettingControl { snap, aa, setup, labels, scale, rotate, move, back };
     bitgui::HudControlPointer<SettingControl> controlPointer;
     auto controlsVisible = [&] {
         return canNavigateViewport() && !keyDrag && !rangeDrag && overlayFonts.hasFont();
     };
     auto widget = [&](SettingControl control, int width, int height) {
         const int row = std::max(48, overlayFonts.active->font().ascent + overlayFonts.active->font().descent + 14);
-        return bitgui::HudControl(viewportBar(width,height).pullUpRow(Button::window,150,row,gizmoSetup ? int(control)-int(SettingControl::scale) : int(control)));
+        return bitgui::HudControl(viewportBar(width,height).pullUpRow(Button::window,180,row,gizmoSetup ? int(control)-int(SettingControl::scale) : int(control)));
     };
     auto hitControl = [&](int x, int y, int width, int height) -> std::optional<SettingControl> {
         if (windowMenu && timelineVisible && controlsVisible()) {
             const int first = int(gizmoSetup ? SettingControl::scale : SettingControl::snap);
-            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::setup);
+            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::labels);
             for (int i = first; i <= last; ++i) {
                 auto id = static_cast<SettingControl>(i);
                 if (widget(id,width,height).contains(x,y)) return id;
@@ -3112,6 +3116,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         const int width = space.width, height = space.height;
         if (space.pixelWidth < 1 || space.pixelHeight < 1 || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
             return;
+        tips.begin();
+        bitgui::Tooltips::Binding binding(*overlayFonts.active,tips);
         if (drop) {
             auto &d = *drop;
             if (d.playing) {
@@ -3153,6 +3159,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     auto parent = d.skin->skeleton[i].parent;
                     if (parent >= 0 && d.joints[parent])
                         c.line(p->x, p->y, d.joints[parent]->x, d.joints[parent]->y, 1, {.3f, .62f, .72f});
+                    c.tooltip(int(p->x)-10,int(p->y)-10,21,21,d.skin->skeleton[i].name);
                     int r = int(i) == d.bone ? 5 : 2;
                     c.rect(int(p->x) - r, int(p->y) - r, 2 * r, 2 * r,
                            int(i) == d.bone ? hudAccent : bitgui::Color{.9f, .7f, .25f});
@@ -3178,11 +3185,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             d.scrub = {0, rows * h, width, h};
             bitgui::HudControl(d.scrub).slider(
                 c, "Drop " + std::to_string(d.sample) + "/" + std::to_string(d.poses.size() - 1), d.sample,
-                int(d.poses.size()));
+                int(d.poses.size()),"Scrub the test drop (Left / Right)");
             drawCalloutColumn(c,
                               {"Test drop | " + scene.objects[d.node].name,
                                bone.name + " | " + std::to_string(d.rig.parts.size()) + " bodies", d.error},
                               width, height, 0, bitgui::CalloutAnchor::left, width - 16);
+            tips.draw(c,width,height);
             renderer.flushHud(c, space);
             must(SDL_GL_SwapWindow(window));
             return;
@@ -3207,6 +3215,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             drawTimeline(scale,width,timelineHeight,scene.start+bakeRange.first,!preview.scrub,canvas,0,count-1,{},std::nullopt,false);
             drawTimelinePlayhead(canvas,scale,local,timelineHeight);
             drawCalloutColumn(canvas,{"Spline preview | Tap view or Esc to return"},width,height,timelineHeight,bitgui::CalloutAnchor::center,width-24);
+            tips.draw(canvas,width,height);
             renderer.flushHud(canvas,space); must(SDL_GL_SwapWindow(window)); return;
         }
         lastRunFrame = runFrame;
@@ -3328,6 +3337,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                               selected, poseMode);
             drawTimelinePlayhead(canvas, scale, frame, displayBar);
             canvas.setVerticalOrigin(0);
+            if(inlineEdit) tips.begin();
             if ((timelineVisible || inlineEdit) && overlayFonts.hasFont()) {
                 const int columnWidth = std::max(0, (width - 60) / 2);
                 if (selected >= 0) {
@@ -3361,6 +3371,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 auto& edit = *inlineEdit;
                 if (edit.target==EditTarget::uv) {
                     const auto tile = uvTile(width,height);
+                    canvas.tooltip(tile.x,tile.y,tile.width,tile.height,"Position the UV corner");
                     canvas.rect(tile.x,tile.y,tile.width,tile.height,{.09f,.12f,.15f,.94f});
                     flushHud();
                     renderer.drawUvFace(space.pixelWidth,space.pixelHeight,framebufferView(space,tile),scene.objects.at(selected).batches.at(uvCorner.first),uvCorner.second);
@@ -3392,6 +3403,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 canvas.rect(x,base+4,std::max(3,std::min(width,scale.x(*clipDrop+duration))-x),8,{.2f,.9f,.85f,.85f});
             }
             flushHud();
+            if(navigator || transformMenu || projectNotes || bodyEditor) tips.begin();
             if (files && navigator && overlayFonts.hasFont()) {
                 files->draw(*navigator, canvas, width, height, hudAccent, fileSearch);
             } else if (navigator && overlayFonts.hasFont())
@@ -3402,7 +3414,32 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 }, hudAccent);
         }
         if (hasToolbar())
-            viewportBar(width, height).draw(canvas, editingPoints() || meshEdit || barInput.selecting(), hudAccent, barInput.extending());
+            viewportBar(width, height).draw(canvas, editingPoints() || meshEdit || barInput.selecting(), hudAccent, barInput.extending(), showControlLabels,
+                [](Button b)->Bar::Help {
+                    switch(b) {
+                    case Button::power: return {{}, "Show or hide controls (Ctrl+T)"};
+                    case Button::mode: return {{}, "Double-tap to switch Pick / Orbit"};
+                    case Button::shift: return {{}, "Multi-select: Shift-click or tap objects to extend selection"};
+                    case Button::focus: return {{}, "Focus selection (F)"};
+                    case Button::gamepad: return {{}, "Interactive mode (F5 to enter, Esc to exit)"};
+                    case Button::save: return {{}, "Save project (Ctrl+S)"};
+                    case Button::window: return {{}, "Window and viewport settings"};
+                    case Button::move: return {{}, "Move selection (M)"};
+                    case Button::rotate: return {{}, "Rotate selection (R)"};
+                    case Button::scale: return {{}, "Scale selection (S)"};
+                    case Button::keyPose: return {{}, "Add a pose key"};
+                    case Button::bake: return {{}, "Bake motion"};
+                    case Button::keep: return {{}, "Keep recording (Enter)"};
+                    case Button::discard: return {{}, "Discard recording (Esc)"};
+                    case Button::restart: return {{}, "Restart run (F7)"};
+                    case Button::step: return {{}, "Step physics (F8)"};
+                    case Button::pause: case Button::resume: return {{}, "Pause or resume the run (P)"};
+                    case Button::previousCamera: return {{}, "Previous camera (<)"};
+                    case Button::nextCamera: return {{}, "Next camera (>)"};
+                    case Button::vertexEdit: return {{}, "Edit vertices or spline points (Tab)"};
+                    default: return {};
+                    }
+                });
         if (windowMenu && timelineVisible && controlsVisible()) {
             if (gizmoSetup) {
                 widget(SettingControl::back,width,height).button(canvas,"< Window");
@@ -3410,11 +3447,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 widget(SettingControl::rotate,width,height).toggle(canvas,"Rotate",gizmoTypes[1]);
                 widget(SettingControl::scale,width,height).toggle(canvas,"Scale",gizmoTypes[2]);
             } else {
+                widget(SettingControl::labels,width,height).toggle(canvas,"Show control labels",showControlLabels);
                 widget(SettingControl::setup,width,height).button(canvas,"Gizmo setup >");
                 widget(SettingControl::snap,width,height).toggle(canvas,vertexSnap ? "Snap On" : "Snap Off",vertexSnap);
                 const auto& levels = renderer.msaa.supported();
                 const auto index = std::find(levels.begin(),levels.end(),app.msaaSamples)-levels.begin();
-                widget(SettingControl::aa,width,height).slider(canvas,"AA "+sampleLabel(app.msaaSamples),int(index),int(levels.size()));
+                widget(SettingControl::aa,width,height).slider(canvas,"AA "+sampleLabel(app.msaaSamples),int(index),int(levels.size()),"Adjust antialiasing (F9, A)");
             }
         }
         if (timelineVisible && hasToolbar() && overlayFonts.hasFont()) {
@@ -3464,19 +3502,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (transformMenu && overlayFonts.hasFont() && !(placingClip && clipDrop))
             transformMenu->draw(canvas, width, height, hudAccent);
         if (projectNotes && overlayFonts.hasFont())
-            projectNotes->draw(canvas, width, height);
+            { tips.begin(); projectNotes->draw(canvas, width, height); }
         if (console.open && overlayFonts.hasFont()) {
             auto& consoleCanvas = overlayFonts.system ? *overlayFonts.system : canvas;
             flushHud();
+            tips.begin();
+            bitgui::Tooltips::Binding consoleTips(consoleCanvas,tips);
             console.draw(consoleCanvas, width, height, scene.language == ProjectLanguage::scheme ? "Plague Scheme" : "YAML");
             renderer.flushHud(consoleCanvas, space);
         } else flushHud();
 #if defined(__linux__) && !defined(__ANDROID__)
         if (scenePicker) {
+            tips.begin();
             scenePicker->draw(canvas, width, height);
             flushHud();
         }
 #endif
+        tips.draw(canvas,width,height);
+        flushHud();
         must(SDL_GL_SwapWindow(window));
     };
     auto enterInteractive = [&](bool recording) {
@@ -4545,9 +4588,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (scheme.active()) waitMs = std::min(waitMs, 16);
 #endif
         if (fingers.pendingPair()) waitMs = std::min(waitMs, ViewportGesture::pairWaitMs);
-        if (SDL_WaitEventTimeout(&event, waitMs)) {
+        if (SDL_WaitEventTimeout(&event, tips.waitTime(waitMs))) {
             updateInputGeometry();
             do {
+                redraw |= tips.observe(event,space);
                 if (drop && event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_USER) {
                     try {
                         int action = -1;
@@ -4796,6 +4840,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         } else if (action->activate) {
                             switch(action->target) {
                             case SettingControl::snap: toggleSnap(); break;
+                            case SettingControl::labels: showControlLabels=!showControlLabels; break;
                             case SettingControl::setup: gizmoSetup=true; break;
                             case SettingControl::back: gizmoSetup=false; break;
                             case SettingControl::move: case SettingControl::rotate: case SettingControl::scale: {
@@ -5424,7 +5469,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             visualKeys = true;
                             objectKeys = false;
                             viewKeys.clear();
-                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, P postprocessing";
+                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, L control labels, P postprocessing";
                             redraw = true;
                         }
                         break;
@@ -5434,6 +5479,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         visualKeys = false;
                         status.clear();
                         redraw = true;
+                        if (key == SDLK_L && !shortcutMods) { showControlLabels=!showControlLabels; break; }
                         if (key == SDLK_G && !shortcutMods) {
                             timelineVisible=windowMenu=gizmoSetup=true;
                             status="Gizmos | M move, R rotate, S scale";
@@ -6567,7 +6613,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if(pathPreview || drop) redraw=true;
         const int runFrame = advancePreview();
         updateCursor();
-        if (!redraw) continue;
+        if (!redraw && !tips.due()) continue;
         present(runFrame);
         redraw = std::exchange(repaintAfterSwap, false);
     }
@@ -6584,9 +6630,19 @@ DocumentRequest waitForScene(SDL_Window* window) {
 #if defined(__linux__) && !defined(__ANDROID__)
     std::optional<LinuxScenePicker> picker;
     OverlayFonts fonts;
+    bitgui::Tooltips tips;
 #endif
     SDL_Event event;
-    while (SDL_WaitEvent(&event)) {
+    for (;;) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (!SDL_WaitEventTimeout(&event,picker ? tips.waitTime(-1) : -1)) {
+            if (!picker || !tips.due()) return {};
+            event={};
+        }
+        tips.observe(event,bitgui::DisplaySpace::fromWindow(window));
+#else
+        if (!SDL_WaitEvent(&event)) return {};
+#endif
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             return {};
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -6618,7 +6674,10 @@ DocumentRequest waitForScene(SDL_Window* window) {
         glViewport(0, 0, space.pixelWidth, space.pixelHeight);
         glClear(GL_COLOR_BUFFER_BIT);
         if (picker) {
-            picker->draw(*fonts.active, width, height);
+            tips.begin();
+            bitgui::Tooltips::Binding binding(*fonts.active,tips);
+            picker->draw(*fonts.active,width,height);
+            tips.draw(*fonts.active,width,height);
             fonts.active->flush(space);
         }
         SDL_GL_SwapWindow(window);

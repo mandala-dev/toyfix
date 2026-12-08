@@ -78,6 +78,13 @@ ambiguous control, revise or remove the earlier behavior and try the scene again
   `toyfx/` is currently outside the scope of ToyFix development, code review,
   and testing. The desktop renderer still supports the ToyFX shader format.
 
+Every user-facing GUI control must have a concise BitGUI tooltip describing its
+action and its keyboard shortcut where available. Register it with the visible
+control's actual bounds and current state. Include disabled controls, modal
+tools and Interactive controls. Tooltips must never capture input, steal focus
+or appear in exports. Provide readable toolbar labels for touch. Exercise new
+shared UI behavior in the BitGUI gallery before integrating it into ToyFix.
+
 ## Live editing and controls
 
 - Make scene mutations through ToyFix's live MCP commands. Apply changes to the

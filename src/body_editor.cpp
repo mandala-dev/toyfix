@@ -258,6 +258,8 @@ void BodyEditor::draw(bitgui::Canvas &c) {
         if (p && q) {
             c.line(p->x, p->y, q->x, q->y, 1.5f, color);
             outline.emplace_back(*p, *q);
+            if(!pad && page==Page::main && draft.shape!=Shape::plane)
+                c.strokeTooltip(p->x,p->y,q->x,q->y,9,"Edit collider dimensions");
         }
     };
     if (draft.body != "none") {
@@ -313,6 +315,8 @@ void BodyEditor::draw(bitgui::Canvas &c) {
             auto p = projectMeshPoint({}, clip, view), q = pushTip;
             if (p && q) {
                 c.line(p->x, p->y, q->x, q->y, 2, orange);
+                if(!pad && (page==Page::main || page==Page::push))
+                    c.tooltip(int(q->x)-10,int(q->y)-10,21,21,"Drag to edit push velocity");
                 if (page == Page::push)
                     c.rect(int(q->x) - 4, int(q->y) - 4, 9, 9, orange);
                 float x = q->x - p->x, y = q->y - p->y, n = std::hypot(x, y);
@@ -328,6 +332,7 @@ void BodyEditor::draw(bitgui::Canvas &c) {
     }
     for (int i = 0; i < 3; ++i)
         if (auto p = handles[i]) {
+            if(!pad) c.tooltip(int(p->x)-14,int(p->y)-14,29,29,std::string("Drag ")+"XYZ"[i]+" handle");
             c.rect(int(p->x) - 5, int(p->y) - 5, 10, 10, orange);
             bitgui::drawBdfLine(c, std::string(1, "XYZ"[i]), int(p->x) + 7, view.width, int(p->y), orange);
         }
