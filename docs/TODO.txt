@@ -105,3 +105,6 @@ TBD
 - Review material and shader inspection with a multipass example. Make the
   assigned shader, texture channels and Interactive look choices discoverable
   alongside the material controls. Keep GLSL and pass definitions in files.
+- Extend Project notes with a file picker, current filename and Clear action.
+  Keep F4 as the reader. Choose a UTF-8 notes file, save and reopen the project,
+  then clear the reference and verify that the notes file itself is preserved.
