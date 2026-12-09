@@ -7,7 +7,7 @@ class Renderer;
 
 fs::path assignmentsPath(const fs::path& scene, ProjectLanguage language);
 void loadAssignments(Renderer& renderer, const fs::path& file, bool strict);
-void saveSceneBundle(const Scene& scene, const fs::path& path,
+void saveSceneBundle(Scene& scene, const fs::path& path,
                      const Scene::AnimationTracks& tracks, bool writeAnimation, bool writeRecording = false,
                      const fs::path& copyFrom = {});
 struct ToyFixConfig {

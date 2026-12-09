@@ -146,6 +146,10 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
         else json << jsonString(scene.objects[object.parent].name);
         json << ",\"kind\":" << jsonString(object.spline ? "spline" : object.isCamera() ? "camera" : object.light ? "light" :
                                                    object.batches.empty() ? "empty" : "mesh");
+        if (object.tracking.lookAt >= 0)
+            json << ",\"look_at\":" << jsonString(scene.objects[object.tracking.lookAt].name);
+        if (object.tracking.follow >= 0)
+            json << ",\"follow_position\":" << jsonString(scene.objects[object.tracking.follow].name);
         json << ",\"material\":" << (object.material.empty() ? "null" : jsonString(object.material));
         if (object.light) {
             const auto& light = *object.light;

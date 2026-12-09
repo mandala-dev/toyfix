@@ -48,6 +48,7 @@ struct InteractiveSpec {
     PhysicsEngine physicsEngine = PhysicsEngine::qu3e;
     std::map<std::string, Click> clicks, releases;
 
+    std::vector<std::pair<size_t,size_t>> orderedLookAt(const Scene& scene) const;
     const PhysicsCollider* colliderFor(const Object& node) const;
     std::set<size_t> addBodies(InteractivePhysics& simulation, const Scene& scene, int frame) const;
     void applyBodyEdits(const Scene& scene);

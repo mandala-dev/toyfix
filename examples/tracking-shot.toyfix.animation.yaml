@@ -1,0 +1,9 @@
+version: 1
+nodes:
+  Cart:
+    1:
+      translate: [0, 0, 0]
+    49:
+      translate: [5.4, 0, 0]
+    97:
+      translate: [0, 0, 0]

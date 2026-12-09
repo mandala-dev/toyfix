@@ -643,7 +643,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glViewport(view.x, view.y, view.width, view.height);
     const auto poses = scene.worldPoses(frame, runLocalOffsets);
-    const auto camera = exporting && !renderInspectionView ? scene.renderCamera(frame) :
+    const auto camera = exporting && !renderInspectionView ? scene.renderCamera(frame, poses) :
         previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height, &poses);
     if (!picking) setLights(poses, camera.view);
     for (size_t i = 0; i < scene.objects.size(); ++i) {

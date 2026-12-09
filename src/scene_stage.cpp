@@ -77,11 +77,11 @@ const std::string& Scene::renderCameraName(int frame) const {
     return first == objects.end() ? none : first->name;
 }
 
-Camera Scene::renderCamera(int frame) const {
+Camera Scene::renderCamera(int frame, const std::vector<Matrix>& world) const {
     const auto& name = renderCameraName(frame);
     const int index = cameraNode(name);
     if (index < 0) throw std::runtime_error("Add a camera to render the movie");
-    return {inverseAffine(worldPoses(frame).at(index)), objects[index].projectionAt(frame)};
+    return {inverseAffine(world.at(index)), objects[index].projectionAt(frame)};
 }
 
 void Scene::loadStage(std::istream& in, const fs::path& path) {

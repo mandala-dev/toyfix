@@ -48,11 +48,11 @@ float BodyEditor::value(Field f) const {
     if (f <= Field::sizeZ)
         return draft.size[int(f)];
     if (f == Field::friction)
-        return draft.friction.value_or(.65f);
+        return draft.effectiveFriction();
     if (f == Field::bounce)
-        return draft.restitution.value_or(.12f);
+        return draft.effectiveRestitution();
     if (f == Field::density)
-        return draft.density.value_or(1.f);
+        return draft.effectiveDensity();
     return draft.push.value_or(V{})[int(f) - int(Field::pushX)];
 }
 void BodyEditor::set(Field f, float v) {

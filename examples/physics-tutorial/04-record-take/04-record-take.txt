@@ -9,7 +9,7 @@ to place the highlighted take at the movie playhead.
 
 Scrub backward and forward through the impact.
 Press F12 to see the render camera.
-In Edit mode, find Low_Camera with Ctrl+F and press C
+In Edit mode, cycle to Low_Camera with > and press C
 at the playhead to cut to it. Move that cut and compare.
 
 Save your take, then use Shift+F12 to export it.

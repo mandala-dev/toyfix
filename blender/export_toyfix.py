@@ -9,9 +9,11 @@ bl_info = {
     "category": "Import-Export",
 }
 
+import filecmp
 import hashlib
 import json
 import pathlib
+import shutil
 import sys
 import tempfile
 
@@ -221,12 +223,41 @@ def _write_scene(path):
 def export_scene(path):
     path = pathlib.Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".toyfix-export-") as directory:
-        staged = pathlib.Path(directory) / path.name
+    directory = pathlib.Path(tempfile.mkdtemp(dir=path.parent, prefix=".toyfix-export-"))
+    keep_backups = False
+    try:
+        staged = directory / path.name
         _write_scene(staged)
-        for texture in staged.parent.glob("*.ppm"):
-            texture.replace(path.parent / texture.name)
-        staged.replace(path)
+        installed = []
+        try:
+            for texture in staged.parent.glob("*.ppm"):
+                target = path.parent / texture.name
+                backup = None
+                if target.exists():
+                    if filecmp.cmp(texture, target, shallow=False):
+                        continue
+                    backup = texture.with_suffix(".backup")
+                    shutil.copy2(target, backup)
+                texture.replace(target)
+                installed.append((target, backup))
+            staged.replace(path)
+        except OSError as error:
+            failures = []
+            for target, backup in reversed(installed):
+                try:
+                    if backup is None:
+                        target.unlink()
+                    else:
+                        backup.replace(target)
+                except OSError as recovery_error:
+                    failures.append(str(recovery_error))
+            if failures:
+                keep_backups = True
+                raise RuntimeError(f"{error}. Recovery files in {directory}. " + ", ".join(failures)) from error
+            raise
+    finally:
+        if not keep_backups:
+            shutil.rmtree(directory)
     print(f"Exported {path}")
 
 

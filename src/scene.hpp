@@ -113,6 +113,13 @@ struct SkinPlacement {
 
 struct ReleaseCue { int frame = -1; std::string contact; };
 
+struct NodeTracking {
+    int lookAt = -1;
+    int follow = -1;
+    std::array<float, 3> followOrigin{}; // Target's world position at bind time.
+    bool active() const { return lookAt >= 0 || follow >= 0; }
+};
+
 struct Object {
     std::string name;
     std::vector<Batch> batches;
@@ -135,6 +142,7 @@ struct Object {
     std::optional<Light> light;
     std::vector<Matrix> cameraProjections;
     std::optional<ReleaseCue> release;
+    NodeTracking tracking;
     bool spline = false;
     std::optional<BodySettings> physics;
     bool isCamera() const { return !cameraProjections.empty(); }
@@ -246,7 +254,7 @@ struct Scene {
     RenderRange renderRange;
 
     const std::string& renderCameraName(int frame) const;
-    Camera renderCamera(int frame) const;
+    Camera renderCamera(int frame, const std::vector<Matrix>& world) const;
     MaterialTracks materialTracks() const;
     size_t materialUseCount(const std::string& name) const;
     void loadStage(std::istream& in, const fs::path& path);
@@ -261,6 +269,7 @@ struct Scene {
     static void collectImages(ImageCatalog& catalog,const Object& object);
     static Scene load(const fs::path& path);
     void save(const fs::path& path) const;
+    std::vector<int> poseOrder(const std::map<size_t, size_t>& interactiveLookAt = {}) const;
     std::vector<Matrix> worldPoses(int frame, const std::vector<Matrix>* localOffsets = nullptr) const;
     float time(int frameIndex) const { return static_cast<float>(frameIndex / fps); }
 };

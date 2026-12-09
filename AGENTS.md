@@ -37,6 +37,22 @@ Try a proposed workflow in a small, runnable scene. Play through the whole
 task, including what the author wants to do next. When that exposes an
 ambiguous control, revise or remove the earlier behavior and try the scene again.
 
+## Maintainability
+
+- Comment the reason for a decision, the units at a boundary, or the behavior
+  a future edit must preserve. Let clear names and straightforward code explain
+  routine steps.
+- Share an operation when its callers promise the same behavior. For example,
+  Home and the Zoom Extents button should use the same framing operation.
+  Keep similar-looking code separate when its callers have different rules.
+- Name values that encode a policy, threshold, format, or unit. For example,
+  a double-tap threshold should say which gesture it controls and whether it
+  uses milliseconds or nanoseconds. Ordinary indices and obvious arithmetic
+  can stay literal.
+- When a change risks a specific regression, add a small behavioral test
+  through the relevant entry points. For framing, check both the fitted view
+  and that the previously selected node stays active.
+
 ## Architecture
 
 - Use C++17, SDL3, and OpenGL ES 3.0. Keep the renderer portable across

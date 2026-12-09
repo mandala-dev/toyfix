@@ -48,7 +48,7 @@ void loadAssignments(Renderer& renderer, const fs::path& file, bool strict) {
         auto it = std::find_if(objects.begin(), objects.end(),
                                [&](const Object& object) { return object.name == name; });
         if (it == objects.end() || !it->material.empty()) continue;
-        try { renderer.assign(*it, file.parent_path() / fs::u8path(path)); }
+        try { renderer.assign(*it, (file.parent_path() / fs::u8path(path)).lexically_normal()); }
         catch (const std::exception& error) {
             if (strict) throw;
             std::cerr << path << ": " << error.what() << '\n';
@@ -150,9 +150,51 @@ public:
     }
 };
 
+#ifdef __ANDROID__
+// Imported pixels live in local storage until the user saves. Both the scene
+// and its image catalog must then reference the copy in the granted folder.
+class ImportedTexturePaths {
+    std::vector<std::pair<fs::path*, fs::path>> changes;
+    bool applied = false;
+public:
+    void stage(Scene& scene, const fs::path& project, const fs::path& staged, BundleSave& bundle) {
+        if (!isAndroidDocument(project)) return;
+        const auto assetRoot = project.parent_path() / "fbx-assets";
+        const auto folder = assetRoot / newWindowId();
+        std::map<fs::path, fs::path> targets;
+        for (auto& [id, source] : scene.images) {
+            const auto root = source.parent_path().parent_path();
+            if (root.filename() != "fbx-assets" || source.extension() != ".ppm") continue;
+            // A regular file under a virtual document path is a local import,
+            // even when it happens to sit beneath the destination's grant.
+            if (root == assetRoot && !fs::is_regular_file(source)) continue;
+            const auto target = folder / (std::to_string(id) + ".ppm");
+            const auto temp = fs::path(staged) += ".image-" + std::to_string(id);
+            if (projectExists(target)) throw std::runtime_error("Imported texture destination already exists");
+            bundle.add(target, temp);
+            copyProjectFile(source, temp);
+            targets.emplace(source, target);
+            changes.emplace_back(&source, target);
+        }
+        for (auto& node : scene.objects)
+            for (auto& batch : node.batches) {
+                auto it = targets.find(batch.texturePath);
+                if (it != targets.end()) changes.emplace_back(&batch.texturePath, it->second);
+            }
+        for (auto& [path, replacement] : changes) path->swap(replacement);
+        applied = true;
+    }
+    void commit() { applied = false; }
+    ~ImportedTexturePaths() {
+        if (applied)
+            for (auto& [path, original] : changes) path->swap(original);
+    }
+};
+#endif
+
 } // namespace
 
-void saveSceneBundle(const Scene& scene, const fs::path& path,
+void saveSceneBundle(Scene& scene, const fs::path& path,
                      const Scene::AnimationTracks& tracks, bool writeAnimation, bool writeRecording,
                      const fs::path& copyFrom) {
 #ifdef __ANDROID__
@@ -161,6 +203,10 @@ void saveSceneBundle(const Scene& scene, const fs::path& path,
     auto staged = path;
     staged += "." + newWindowId() + ".pending";
     BundleSave bundle;
+#ifdef __ANDROID__
+    ImportedTexturePaths textures;
+    textures.stage(scene, path, staged, bundle);
+#endif
     const auto catalog = projectFile(path,"images",scene.language);
     if (!scene.images.empty() || projectExists(catalog)) {
         const auto temp = projectFile(staged,"images",scene.language);
@@ -187,7 +233,7 @@ void saveSceneBundle(const Scene& scene, const fs::path& path,
         if(projectExists(script)) { bundle.add(dest,temp); copyProjectFile(script,temp); }
         else if(projectExists(dest)) bundle.add(dest,temp,true);
     }
-    for (const std::string suffix : {".inter", ".ragdoll"}) {
+    for (const std::string suffix : {".inter", ".ragdoll", ".scm"}) {
         if(scene.language!=ProjectLanguage::legacy) continue;
         const bool interactive = suffix == ".inter";
         if (copyFrom.empty() && !(interactive && writeRecording)) continue;
@@ -209,6 +255,9 @@ void saveSceneBundle(const Scene& scene, const fs::path& path,
     if (writeAssignments) saveAssignments(scene, assignmentsPath(staged,scene.language));
     if (writeAnimation) scene.saveAnimation(staged, tracks);
     bundle.publish();
+#ifdef __ANDROID__
+    textures.commit();
+#endif
 }
 
 namespace {

@@ -214,13 +214,14 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   set. **Page Up** zooms in, **Page Down** zooms out, and **Home** frames the whole scene.
   **V**, then **R**, then **E** restores the imported camera view. These controls affect only
   the preview.
+- **Window → Show physics controls** (**F9**, then **B**) toggles physics editing controls and their shortcuts on this device. This includes the Recording menu, **F6** and **Shift+F5**. The gamepad and **F5** still start Interactive playback.
 - The main timeline drives camera cuts, node poses, material properties, and
   shader time. The arrangement shows one strip per placement. Select a strip with Up/Down or a click. Drag it or use Shift+Left/Right to move it. Enter or a double-click opens it in local time. Esc returns to the arrangement.
   **Ctrl+T** or the bottom-left power button hides and restores the bar, timeline stack and callouts. The power button stays accessible.
   A selected mesh's named material appears in the stack once, even when shared.
-  Select a camera and press **C** to cut to it at the playhead, **Shift+C** to
-  remove the cut, or **F12** to render the current inspection camera. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Movie export follows timeline cuts. Select a node and press **C** for its clips. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
-  On a single camera, **O**, then **C** opens its clips. Choose **New clip...**, type a
+  Look through a camera and press **C** to cut to it at the playhead, **Shift+C** to
+  remove the cut, or **F12** to preview the movie camera and its timeline cuts. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Movie export follows timeline cuts. In the free viewport, **C** captures the framing as a scene camera and cuts to it. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
+  From any view, **O**, then **C** opens clips for the selection. Choose **New clip...**, type a
   name, and press **Enter**. The clip opens at local frame zero. Scrub, pose
   with M/R/S, and press **K** to set keys. **Esc** returns to the movie.
   Double-click a library row or press **Enter** to inspect its source.
@@ -274,7 +275,7 @@ for editing and the sidecar format.
 New materials use built-in Phong. Each mesh can reference one shared material.
 Select a mesh and press **O**, then **M** to assign a project material. The
 stool project includes Ochre, Slate, and Scanlines. Its `studio-stool.toyfix.mat`
-shows how to reference reusable presets. Press **C** on a mesh to create or open a shared material clip. Choose a property row, press **K** at a local frame, type its value and confirm with **Enter**. **E** edits an existing key. For RGB or RGBA values, click **[color picker]** or press **Tab** in the value editor. The picker opens in HSV. **M** switches to RGB. Store reusable colors in the project palette. **Shift+Enter** in the clip browser places the clip on the movie timeline. The startup workbench has a placed Phong color clip named **Patina**. MCP also creates point, directional, spot, and area
+shows how to reference reusable presets. Press **O**, then **C** on a mesh to create or open a shared material clip. Choose a property row, press **K** at a local frame, type its value and confirm with **Enter**. **E** edits an existing key. For RGB or RGBA values, click **[color picker]** or press **Tab** in the value editor. The picker opens in HSV. **M** switches to RGB. Store reusable colors in the project palette. **Shift+Enter** in the clip browser places the clip on the movie timeline. The startup workbench has a placed Phong color clip named **Patina**. MCP also creates point, directional, spot, and area
 lights and captures the viewport into scene cameras. The exported video follows
 timeline cuts and uses the first camera node before the first cut. See the
 [guide](docs/index.html#stage) for the controls and [MCP tools](docs/index.html#codex).
@@ -290,7 +291,7 @@ textures and images beside the FBX are supported. ToyFix copies them into
 You can also import one skinned FBX or Blender project with MCP `add_character`.
 That command uses Blender to convert
 the file in the background. New characters hold the first sample of their first
-take as their default pose. To animate one, select it, press **C**, highlight a
+take as their default pose. To animate one, select it, press **O**, then **C**, highlight a
 skeletal clip and press **Shift+Enter** to place it at the playhead. **Delete**
 removes a selected strip while keeping its source clip. Through MCP, use
 `set_character_clip` to place a take, trim its source samples, or loop it.

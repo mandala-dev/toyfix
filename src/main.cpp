@@ -335,12 +335,13 @@ Object importMesh(const std::string& argument) {
         [&](const Object& mesh) { return mesh.name == name; });
     if (match == scene.objects.end()) throw std::runtime_error("Source mesh was not found: " + name);
     const auto index = static_cast<size_t>(match - scene.objects.begin());
-    if (match->parent >= 0 || !match->poses.empty() || !match->animation.empty()) {
+    if (match->tracking.active() || match->parent >= 0 || !match->poses.empty() || !match->animation.empty()) {
         auto poses = scene.worldPoses(0);
         match->poses = {poses[index]};
         match->animation.clear();
         match->parent = -1;
     }
+    match->tracking = {};
     match->sidecarName.clear();
     match->skinPlacement.reset();
     // Imported mesh geometry retains its baked batch colors and textures.
@@ -385,6 +386,10 @@ void removeSceneNode(Scene& scene, int index) {
     for (auto& node : objects) {
         if (node.parent == index) node.parent = removed.parent;
         if (node.parent > index) --node.parent;
+        for (int* target : {&node.tracking.lookAt, &node.tracking.follow}) {
+            if (*target == index) *target = -1;
+            else if (*target > index) --*target;
+        }
     }
     for (auto& [oldIndex, poses] : children) objects[oldIndex - (oldIndex > index)].poses.swap(poses);
 
@@ -802,6 +807,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             auto spec = interactionSpec();
             InteractivePhysics probe(physicsOverride.value_or(spec.physicsEngine), scene.objects.size(),
                                      spec.physicsSpeed);
+            spec.orderedLookAt(scene);
             spec.addBodies(probe, scene, frame);
             if (projectScript)
                 projectScript->validateSensors(spec);
@@ -814,6 +820,23 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         redraw = true;
     };
     std::optional<BodyEditor> bodyEditor;
+    auto preferenceFile = [](const char* name) -> std::string {
+        std::unique_ptr<char, decltype(&SDL_free)> dir(SDL_GetPrefPath("ToyFix","ToyFix"), SDL_free);
+        return dir ? std::string(dir.get()) + name : std::string{};
+    };
+    const auto handednessFile = preferenceFile("left-handed-toolbar");
+    const auto physicsHiddenFile = preferenceFile("hide-physics-controls");
+    auto hasPreference = [](const std::string& path) {
+        return !path.empty() && SDL_GetPathInfo(path.c_str(), nullptr);
+    };
+    bool leftHanded = hasPreference(handednessFile);
+    bool hidePhysics = hasPreference(physicsHiddenFile);
+    auto togglePreference = [&](bool& flag, const std::string& path) {
+        if (path.empty()) status = "Cannot locate ToyFix preferences";
+        else if (flag ? SDL_RemovePath(path.c_str()) : SDL_SaveFile(path.c_str(), "1", 1)) flag = !flag;
+        else status = std::string("Cannot save preference: ") + SDL_GetError();
+        redraw = true;
+    };
     bitgui::CalloutRow bodyBadge{};
     int bodyBadgeNode = -1;
     std::string bodyBadgeText;
@@ -856,6 +879,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                                  : spec.physicsEngine) != PhysicsEngine::bullet3)
                     throw std::runtime_error("Release cues require Bullet3");
                 InteractivePhysics probe(PhysicsEngine::bullet3, scene.objects.size());
+                spec.orderedLookAt(scene);
                 spec.addBodies(probe, scene, frame);
                 if (projectScript)
                     projectScript->validateSensors(spec);
@@ -981,7 +1005,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             else {
                 if (d.sample + 1 == int(d.poses.size()))
                     d.sample = 0;
-                d.start = Clock::now() - std::chrono::milliseconds(d.sample * 1000 / 60);
+                d.start = Clock::now() - std::chrono::milliseconds(d.sample * 1000 / InteractiveStepClock::stepsPerSecond);
                 d.playing = true;
             }
         }
@@ -1424,13 +1448,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         status="Spline | Move its child points to shape the path";
         redraw=true;
     };
-    auto addCamera = [&](std::string name) {
+    auto captureCamera = [&](std::string name) {
         const auto camera = previewCamera(scene, frame, nav);
         Object node;
         node.name = std::move(name);
         node.poses = {inverseAffine(camera.view)};
         node.cameraProjections = {camera.projection};
-        insertNode(std::move(node));
+        return node;
+    };
+    auto addCamera = [&](std::string name) {
+        insertNode(captureCamera(std::move(name)));
     };
     auto addLight = [&](Object node) {
         if (std::count_if(scene.objects.begin(), scene.objects.end(),
@@ -1756,6 +1783,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         saveAs ? path : fs::path{});
         if (saveAs) {
             path = std::move(destination);
+            scheme = SchemePreview(path, scene.language == ProjectLanguage::legacy);
             untitled = false;
             updateProjectTitle();
         }
@@ -2649,6 +2677,32 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         status = name.empty() ? "Removed camera cut" : "Camera cut: " + name;
         redraw = true;
     };
+    auto cutToCurrentView = [&] {
+        if (scene.inspectionCameraNode() >= 0) {
+            setCameraCut(frame, scene.inspectionCamera);
+            return;
+        }
+        // Capture at movie aspect so viewport navigation after the cut cannot change the shot.
+        auto camera = captureCamera("Viewport");
+        if (auto cut = scene.cameraCuts.find(frame); cut != scene.cameraCuts.end()) {
+            const auto& existing = scene.objects.at(scene.cameraNode(cut->second));
+            if (existing.name.rfind("Viewport", 0) == 0 && existing.parent < 0 &&
+                !existing.tracking.active() && existing.poses == camera.poses &&
+                existing.animation.empty() && existing.cameraProjections == camera.cameraProjections &&
+                scene.worldPoses(frame).at(scene.cameraNode(cut->second)) == camera.poses.front()) return;
+        }
+        if (scene.objects.size() >= 0xffffff) {
+            status = "Scene node limit reached";
+            return;
+        }
+        for (int suffix = 2; std::any_of(scene.objects.begin(), scene.objects.end(),
+                [&](const Object& o){ return o.matchesSidecarName(camera.name); }); ++suffix)
+            camera.name = "Viewport_" + std::to_string(suffix);
+        history.record(scene.objects, -1, {}, scene.cameraCuts);
+        scene.cameraCuts[frame] = camera.name;
+        status = "Camera cut: " + camera.name;
+        scene.objects.push_back(std::move(camera));
+    };
     auto setMaterialShader = [&](const std::string& name, const fs::path& shader) {
         auto found = scene.materials.find(name);
         if (found == scene.materials.end()) throw std::runtime_error("Unknown material: " + name);
@@ -2877,7 +2931,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 status.clear();
             } else {
                 pauseCurrentRun();
-                status = run->physicsEngine() ? "Select a dynamic box to move, rotate, or scale" : "F8 advances one simulation step";
+                status = hidePhysics ? "Paused" : run->physicsEngine() ? "Select a dynamic box to move, rotate, or scale" : "F8 advances one simulation step";
             }
         } catch (const std::exception& error) {
             status = error.what();
@@ -2934,26 +2988,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     barInput.focusDoubleTap = true;
     bitgui::Tooltips tips;
     bool showControlLabels=false;
-    const auto handednessFile = []() -> std::string {
-        std::unique_ptr<char, decltype(&SDL_free)> dir(SDL_GetPrefPath("ToyFix","ToyFix"), SDL_free);
-        return dir ? std::string(dir.get()) + "left-handed-toolbar" : std::string{};
-    }();
-    bool leftHanded = !handednessFile.empty() && SDL_GetPathInfo(handednessFile.c_str(), nullptr);
-    auto toggleHandedness = [&] {
-        if (handednessFile.empty()) {
-            status = "Cannot locate ToyFix preferences";
-        } else if (leftHanded ? SDL_RemovePath(handednessFile.c_str())
-                              : SDL_SaveFile(handednessFile.c_str(), "1", 1)) {
-            leftHanded = !leftHanded;
-        } else {
-            status = std::string("Cannot save toolbar preference: ") + SDL_GetError();
-        }
-        redraw = true;
-    };
     using Button = Bar::Button;
     std::optional<Button> panel;
     std::vector<MenuItem> panelItems;
-    int panelChoice = 0;
+    constexpr int minPanelWidth = 224;
+    int panelChoice = 0, panelWidth = minPanelWidth, panelGroupStart = -1;
     bool gizmoSetup = false;
     static std::array<bool,3> gizmoTypes{true,false,false};
     auto toggleControls = [&] {
@@ -3032,7 +3071,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             result.append(Button::cancel);
         } else if (timelineVisible && interactive) {
             result.append(interactivePause ? Button::resume : Button::pause,true,run && run->canPause());
-            if (interactivePause) result.append(Button::step);
+            if (!hidePhysics && interactivePause) result.append(Button::step);
             result.append(Button::restart);
             if (recordingRun()) {
                 result.append(Button::keep,true,run->recordingCount>0);
@@ -3047,8 +3086,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             result.append(Button::object, true, true, panel == Button::object);
             result.append(Button::vertexEdit, false, canEditVertices(), meshEdit || editingPoints());
             result.append(Button::deleteObject, false, selected >= 0 && !meshEdit && editStrip < 0 && !scene.previewClip && !previewSkin);
-            result.append(Button::physics, true, selected >= 0 && !meshEdit && editStrip < 0, panel == Button::physics);
-            result.append(Button::recording, false, true, panel == Button::recording);
+            if (!hidePhysics) {
+                result.append(Button::physics, true, selected >= 0 && !meshEdit && editStrip < 0, panel == Button::physics);
+                result.append(Button::recording, false, true, panel == Button::recording);
+            }
             result.append(Button::move,true,canTransform(false));
             result.append(Button::rotate,false,canTransform(true));
             result.append(Button::scale,false,canTransform(false) && !editingPoints());
@@ -3063,7 +3104,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         return result;
     };
-    enum class SettingControl { snap, aa, setup, labels, handedness, scale, rotate, move, back, physics, firstItem };
+    enum class SettingControl { snap, aa, setup, labels, handedness, showPhysics, scale, rotate, move, back, physics, firstItem };
     bitgui::HudControlPointer<SettingControl> controlPointer;
     auto openPhysics = [&] {
         if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
@@ -3092,14 +3133,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     auto panelRow = [&](int index, int width, int height) {
         const auto bar = viewportBar(width,height);
-        return bitgui::HudControl(bar.pullUpRow(*panel, 224, 48, int(panelItems.size()) - 1 - index));
+        auto bounds = bar.pullUpRow(*panel, panelWidth, 48, int(panelItems.size()) - 1 - index);
+        if (index < panelGroupStart) bounds.y += 4;
+        return bitgui::HudControl(bounds);
     };
     auto hitControl = [&](int x, int y, int width, int height) -> std::optional<SettingControl> {
-        if (timelineVisible && controlsVisible() && selected >= 0 && bodyBadgeNode == selected && bodyBadge.contains(x,y))
+        if (!hidePhysics && timelineVisible && controlsVisible() && selected >= 0 && bodyBadgeNode == selected && bodyBadge.contains(x,y))
             return SettingControl::physics;
         if (panel == Button::window && timelineVisible && controlsVisible()) {
             const int first = int(gizmoSetup ? SettingControl::scale : SettingControl::snap);
-            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::handedness);
+            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::showPhysics);
             for (int i = first; i <= last; ++i) {
                 auto id = static_cast<SettingControl>(i);
                 if (widget(id,width,height).contains(x,y)) return id;
@@ -3153,7 +3196,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             auto &d = *drop;
             if (d.playing) {
                 d.sample = std::min(int(d.poses.size()) - 1,
-                                    int(std::chrono::duration<double>(Clock::now() - d.start).count() * 60));
+                                    int(std::chrono::duration<double>(Clock::now() - d.start).count() * InteractiveStepClock::stepsPerSecond));
                 if (d.sample + 1 == int(d.poses.size()))
                     d.playing = false;
             }
@@ -3275,15 +3318,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                       run ? &run->localOffsets : nullptr, {space.pixelWidth, space.pixelHeight},
                       meshEdit && !interactive && !renderView ? &meshSelection : nullptr,
                       interactive || renderView ? nullptr : &secondarySelection, renderView,
-                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, livePostprocess, renderView, !bodyEditor && !gizmo.has_value());
+                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, livePostprocess, renderView && scene.renderCameraName(frame).empty(), !bodyEditor && !gizmo.has_value());
         auto& canvas = *overlayFonts.active;
         auto flushHud = [&] { renderer.flushHud(canvas, space); };
-        const std::string cameraLabel = "Camera: " + scene.inspectionCameraLabel();
+        const std::string cameraLabel = "Camera: " + (renderView && !scene.renderCameraName(frame).empty() ? scene.renderCameraName(frame) : scene.inspectionCameraLabel());
         if (interactive) {
             if (timelineVisible && overlayFonts.hasFont()) {
                 drawCalloutColumn(canvas, {cameraLabel}, width, height, displayBar, bitgui::CalloutAnchor::left, width/3);
                 const std::string label = interactivePause ?
-                    "PAUSED  P RESUME  F8 STEP  M/R/S TRANSFORM" :
+                    (hidePhysics ? "PAUSED  P RESUME" : "PAUSED  P RESUME  F8 STEP  M/R/S TRANSFORM") :
                     run && run->takeIsFull() ? "TAKE FULL  ENTER KEEP  ESC CANCEL" :
                     run && (run->recordingTake() || run->recordingRagdoll()) ?
                         "RECORDING  "+std::to_string(run->recordingCount)+(run->recordingCount==1?" NODE  ":" NODES  ")+"ENTER KEEP  ESC CANCEL" : "INTERACTIVE (ESC to cancel)";
@@ -3396,7 +3439,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         drawCalloutColumn(canvas, detail.empty() ? Lines{cameraLabel,name} : Lines{cameraLabel,name,detail},
                                           width,height,base+displayBar,bitgui::CalloutAnchor::left,columnWidth,
                                           std::nullopt,true,12,&row);
-                        if (row.width && controlsVisible() && !meshEdit && secondarySelection.empty() &&
+                        if (!hidePhysics && row.width && controlsVisible() && !meshEdit && secondarySelection.empty() &&
                             !scene.objects[selected].batches.empty() && !scene.previewClip && editStrip < 0) {
                             if (bodyBadgeNode != selected || bodyBadgeText.empty()) {
                                 bodyBadgeNode = selected;
@@ -3414,9 +3457,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             }
                             if (!detail.empty()) row.y += row.height;
                             const int x = row.x + row.width + 4;
-                            int buttonWidth = 32;
-                            for (char ch : bodyBadgeText)
-                                if (const auto* glyph = canvas.font().find(ch)) buttonWidth += glyph->advance;
+                            const int buttonWidth = 32 + bitgui::measureBdfLine(canvas.font(), bodyBadgeText);
                             bodyBadge = {x, row.y + row.height/2 - 16, std::min(buttonWidth,width-x-4), 32};
                             bitgui::HudControl(bodyBadge).disclosure(canvas,bodyBadgeText,"Edit physics body (O, B)");
                         } else bodyBadgeNode = -1;
@@ -3480,7 +3521,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case Button::gamepad: return {{}, "Interactive mode (F5 to enter, Esc to exit)"};
                     case Button::save: return {{}, "Save project (Ctrl+S)"};
                     case Button::project: return {{}, "New, open or save a project"};
-                    case Button::object: return {{}, "Add, rename or find a scene node"};
+                    case Button::object: return {{}, "Manage nodes; select follower then target to set tracking"};
                     case Button::physics: return {{}, "Body settings and release cues"};
                     case Button::recording: return {{}, "Choose recording targets or record an Interactive take"};
                     case Button::window: return {{}, "Window and viewport settings"};
@@ -3507,6 +3548,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 widget(SettingControl::rotate,width,height).toggle(canvas,"Rotate",gizmoTypes[1]);
                 widget(SettingControl::scale,width,height).toggle(canvas,"Scale",gizmoTypes[2]);
             } else {
+                widget(SettingControl::showPhysics,width,height).toggle(canvas,"Show physics controls",!hidePhysics,"Toggle physics controls (F9, B)");
                 widget(SettingControl::handedness,width,height).toggle(canvas,"Left-handed toolbar",leftHanded,"Mirror toolbar positions (F9, H)");
                 widget(SettingControl::labels,width,height).toggle(canvas,"Show control labels",showControlLabels);
                 widget(SettingControl::setup,width,height).button(canvas,"Gizmo setup >");
@@ -3656,6 +3698,29 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         bakePair(); bakeRange=scene.renderRange; trackLocation=trackRotation=true;
         playing=false; showBakeMenu();
     };
+    auto setTracking = [&](int owner, bool follow, int target) {
+        if (interactive || meshEdit || editStrip >= 0 || scene.previewClip || pathPreview || transformMode || bodyEditor)
+            throw std::runtime_error("Return to the movie before editing tracking");
+        auto& tracking = scene.objects.at(owner).tracking;
+        int& current = follow ? tracking.follow : tracking.lookAt;
+        if (current == target) return;
+        auto before = scene.objects;
+        if (follow && target >= 0) {
+            const auto pose = scene.worldPoses(frame).at(target);
+            std::copy_n(pose.begin()+12, 3, tracking.followOrigin.begin());
+        }
+        current = target;
+        try {
+            interactionSpec().orderedLookAt(scene);
+        } catch (...) {
+            tracking = before[owner].tracking;
+            throw;
+        }
+        history.record(std::move(before));
+        status = scene.objects[owner].name + (follow ? " | Follow Position" : " | Look At") +
+                 (target < 0 ? " cleared" : " | " + scene.objects[target].name);
+        redraw = true;
+    };
     auto releaseMenu = [&] {
         if (selected < 0 || secondarySelection.size() > 1 || meshEdit || editStrip >= 0)
             throw std::runtime_error("Select a target, or a target and a contact object");
@@ -3713,6 +3778,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto togglePanel = [&](Button button) {
         if (panel == button) { panel.reset(); return; }
         panelItems.clear();
+        panelWidth = minPanelWidth;
+        panelGroupStart = -1;
         panelChoice = 0;
         gizmoSetup = false;
         switch (button) {
@@ -3735,6 +3802,20 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 startInlineEdit(EditTarget::name, scene.objects[selected].name);
             });
             panelItems.emplace_back("Scene navigator",[&]{ openNavigator(); });
+            if (!meshEdit && editStrip < 0 && selected >= 0 && secondarySelection.size() <= 1) {
+                const bool pair = !secondarySelection.empty();
+                const int owner = pair ? secondarySelection.front().first : selected;
+                const auto& node = scene.objects[owner];
+                for (bool follow : {false, true}) {
+                    int target = pair ? selected : (follow ? node.tracking.follow : node.tracking.lookAt);
+                    if (target < 0) continue;
+                    if (panelGroupStart < 0) panelGroupStart = int(panelItems.size());
+                    auto label = pair ? node.name + (follow ? " follows " : " looks at ")
+                                      : std::string(follow ? "Clear Follow Position: " : "Clear Look At: ");
+                    panelItems.emplace_back(label + scene.objects[target].name,
+                        [&, owner, follow, pair, target]{ setTracking(owner, follow, pair ? target : -1); });
+                }
+            }
             break;
         case Button::physics:
             if (!scene.objects[selected].batches.empty() && secondarySelection.empty())
@@ -3749,6 +3830,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             break;
         default: break;
         }
+        if (button == Button::object && overlayFonts.active)
+            for (const auto& item : panelItems)
+                panelWidth = std::max(panelWidth, bitgui::measureBdfLine(overlayFonts.active->font(), item.first) + 24);
         panel = button;
     };
     auto activatePanelItem = [&](int index) {
@@ -3932,6 +4016,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     input >> std::quoted(name);
                     int node = physicsTarget(name);
                     if (command == "test_drop") {
+                        if (hidePhysics) throw std::runtime_error("Enable Show physics controls for Test Drop");
                         startDrop(node);
                         return std::string("{\"bodies\":") + std::to_string(drop->rig.parts.size()) +
                                ",\"samples\":" + std::to_string(drop->poses.size()) + "}";
@@ -3952,6 +4037,21 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
             if (drop)
                 throw std::runtime_error("Finish Test Drop first");
+            if (command == "set_look_at" || command == "set_follow_position") {
+                std::string owner, target;
+                std::istringstream input(argument);
+                if (!(input >> std::quoted(owner) >> std::quoted(target)) || !(input >> std::ws).eof())
+                    throw std::runtime_error("Expected a node and a target");
+                auto index = [&](const std::string& name) {
+                    const auto it = std::find_if(scene.objects.begin(), scene.objects.end(),
+                                                 [&](const Object& o){ return o.name == name; });
+                    if (it == scene.objects.end()) throw std::runtime_error("Unknown node: " + name);
+                    return int(it - scene.objects.begin());
+                };
+                if (drop || inlineEdit || transformMenu) throw std::runtime_error("Finish the current edit first");
+                setTracking(index(owner), command == "set_follow_position", target.empty() ? -1 : index(target));
+                return state();
+            }
             if (command == "get_body" || command == "set_body") {
                 std::istringstream input(argument);
                 std::string name;
@@ -3971,9 +4071,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                        << jsonString(std::array<std::string, 5>{"box", "sphere", "capsule", "cylinder",
                                                                 "plane"}[int(b.shape)])
                        << ",\"size\":[" << b.size[0] << ',' << b.size[1] << ',' << b.size[2]
-                       << "],\"friction\":" << b.friction.value_or(.65f)
-                       << ",\"bounce\":" << b.restitution.value_or(.12f)
-                       << ",\"density\":" << b.density.value_or(1.f)
+                       << "],\"friction\":" << b.effectiveFriction()
+                       << ",\"bounce\":" << b.effectiveRestitution()
+                       << ",\"density\":" << b.effectiveDensity()
                        << ",\"local_push\":" << (b.localPush ? "true" : "false") << ",\"push\":[";
                 auto push = b.push.value_or(BodySettings::Vector{});
                 result << push[0] << ',' << push[1] << ',' << push[2] << "]}";
@@ -4637,6 +4737,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                           &run->localOffsets, {}, nullptr, nullptr, false, run->skinOverride());
             const int picked = Renderer::readObjectId(space.framebufferX(x), space.framebufferY(y));
             if (interactivePause) {
+                if (hidePhysics) return;
                 if (picked >= 0 && run->canRepose(static_cast<size_t>(picked)))
                     selectNode(picked, false, false);
                 else selectNode(-1, false, false);
@@ -4846,7 +4947,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 const bool forward = (event.key.key == SDLK_RIGHT) != leftHanded;
                                 index = (index + (forward ? 1 : 3)) % 4;
                                 const auto bounds = bar.pullUpRow(sections[index],1,1,0);
-                                if (bar.hit(bounds.x,0) == sections[index]) break;
+                                if (bar.contains(sections[index]) && bar.hit(bounds.x,0) == sections[index]) break;
                             } while (sections[index] != *panel);
                             if (sections[index] != *panel) togglePanel(sections[index]);
                             redraw = true;
@@ -4933,7 +5034,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 catch (const std::exception& e) { status = e.what(); }
                                 break;
                             case SettingControl::snap: toggleSnap(); break;
-                            case SettingControl::handedness: toggleHandedness(); break;
+                            case SettingControl::showPhysics: togglePreference(hidePhysics, physicsHiddenFile); break;
+                            case SettingControl::handedness: togglePreference(leftHanded, handednessFile); break;
                             case SettingControl::labels: showControlLabels=!showControlLabels; break;
                             case SettingControl::setup: gizmoSetup=true; break;
                             case SettingControl::back: gizmoSetup=false; break;
@@ -5568,7 +5670,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             visualKeys = true;
                             objectKeys = false;
                             viewKeys.clear();
-                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, L control labels, H handedness, P postprocessing";
+                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, L control labels, H handedness, B physics controls, P postprocessing";
                             redraw = true;
                         }
                         break;
@@ -5578,7 +5680,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         visualKeys = false;
                         status.clear();
                         redraw = true;
-                        if (key == SDLK_H && !shortcutMods) { toggleHandedness(); break; }
+                        if (key == SDLK_B && !shortcutMods) { togglePreference(hidePhysics, physicsHiddenFile); break; }
+                        if (key == SDLK_H && !shortcutMods) { togglePreference(leftHanded, handednessFile); break; }
                         if (key == SDLK_L && !shortcutMods) { showControlLabels=!showControlLabels; break; }
                         if (key == SDLK_G && !shortcutMods) {
                             timelineVisible=gizmoSetup=true;
@@ -5646,7 +5749,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         restartInteractive();
                         break;
                     }
-                    if (interactive && run && !event.key.repeat && !shortcutMods && key == SDLK_F8) {
+                    if (!hidePhysics && interactive && run && !event.key.repeat && !shortcutMods && key == SDLK_F8) {
                         stepRun();
                         break;
                     }
@@ -5661,7 +5764,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             redraw = true;
                             break;
                         }
-                        if (interactivePause && !event.key.repeat && !shortcutMods &&
+                        if (!hidePhysics && interactivePause && !event.key.repeat && !shortcutMods &&
                             (key == SDLK_M || key == SDLK_R || key == SDLK_S)) {
                             if (selected >= 0 && run->canRepose(static_cast<size_t>(selected))) {
                                 transformMode = static_cast<char>(key);
@@ -5748,11 +5851,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         redraw = true;
                         break;
                     }
-                    if (!transformMode && !renderView && key==SDLK_F6 && !shortcutMods && !event.key.repeat) {
+                    if (!hidePhysics && !transformMode && !renderView && key==SDLK_F6 && !shortcutMods && !event.key.repeat) {
                         try { openRecordHud(); } catch(const std::exception& error) { status=error.what(); }
                         redraw=true; break;
                     }
-                    if (!transformMode && key == SDLK_F5 && (!shortcutMods || shiftOnly)) {
+                    if (!transformMode && key == SDLK_F5 && (!shortcutMods || (shiftOnly && !hidePhysics))) {
                         if (!event.key.repeat) {
                             try { enterInteractive(shiftOnly); }
                             catch (const std::exception& error) { status = error.what(); }
@@ -5785,15 +5888,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         status.clear();
                         redraw = true;
                         if (key == SDLK_ESCAPE) break;
-                        if (key == SDLK_C && !shortcutMods && selected >= 0 &&
-                            secondarySelection.empty() && scene.objects[selected].isCamera()) {
+                        if (key == SDLK_C && !shortcutMods && selected >= 0) {
                             showClips();
                             break;
                         }
-                        if((key==SDLK_R || key==SDLK_L) && !shortcutMods){
+                        if ((key == SDLK_R || key == SDLK_L) && !shortcutMods) {
+                            if (hidePhysics) break;
                             try{if(key==SDLK_R)ragdollMenu();else releaseMenu();}catch(const std::exception& e){status=e.what();}break;
                         }
                         if (key == SDLK_B && !shortcutMods) {
+                            if (hidePhysics) break;
                             try {
                                 openPhysics();
                             } catch (const std::exception &e) {
@@ -6010,9 +6114,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case SDLK_C:
                         if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                             if (event.key.mod & SDL_KMOD_SHIFT) setCameraCut(frame, {});
-                            else if (selected >= 0 && secondarySelection.empty() && scene.objects[selected].isCamera())
-                                setCameraCut(frame, scene.objects[selected].name);
-                            else showClips();
+                            else cutToCurrentView();
                             redraw = true;
                         }
                         break;
@@ -6054,7 +6156,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                             objectKeys = true;
                             status = selected >= 0 && secondarySelection.empty() && scene.objects[selected].isCamera()
-                                ? "Object | C camera clips" : "Object | B physics, R ragdoll, L release, M material, T textures, A shader, S smoothing, P restore Phong";
+                                ? "Object | C camera clips" : hidePhysics ? "Object | C clips, M material, T textures, A shader, S smoothing, P restore Phong"
+                                : "Object | C clips, B physics, R ragdoll, L release, M material, T textures, A shader, S smoothing, P restore Phong";
                             redraw = true;
                         }
                         break;
@@ -6153,7 +6256,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     if (interactive && !(interactivePause && transformMode)) {
                         if (options.mouseCamera && beginViewportDrag(event.button.button)) break;
                         if (run && (event.button.button == SDL_BUTTON_LEFT ||
-                                    (event.button.button == SDL_BUTTON_RIGHT && run->physicsEngine()))) {
+                                    (!hidePhysics && event.button.button == SDL_BUTTON_RIGHT && run->physicsEngine()))) {
                             const auto& targetView = view;
                             const int x = pixelX(event.button.x), y = pixelY(event.button.y);
                             if (x >= targetView.x && x < targetView.x + targetView.width &&

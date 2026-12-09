@@ -2,7 +2,7 @@ Lesson 5. Record a material response
 
 1. Preview the response
 Find Observation_Window with Ctrl+F and Enter.
-Press C, open OceanResponse, and scrub local frames
+Press O then C, open OceanResponse, and scrub local frames
 0 to 48. At 0 the water is clear. At 48 it is murky.
 Esc returns to the movie. Leave the clip in the library.
 

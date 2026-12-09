@@ -89,7 +89,7 @@ struct Textures {
             fs::create_directories(parent);
             for (unsigned i = 1;; ++i) {
                 auto candidate = parent / std::to_string(i);
-                if (fs::create_directory(candidate)) {
+                if (!projectExists(candidate) && fs::create_directory(candidate)) {
                     directory = std::move(candidate);
                     break;
                 }

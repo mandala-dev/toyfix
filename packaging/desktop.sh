@@ -7,10 +7,11 @@ exe=toyfix
 if [[ ${MSYSTEM:-} == CLANG64 ]]; then platform=windows; exe=toyfix.exe; fi
 name="ToyFix-$version-$platform-x86_64"
 stage="$PWD/build/release/$name"
-mkdir -p "$stage/examples"
+mkdir -p "$stage/examples" "$stage/blender"
+cp blender/{import_character,export_toyfix}.py "$stage/blender/"
 cp "build/clang/$exe" LICENSE THIRD_PARTY_NOTICES.md README.md render_video.py toyfix_mcp.py "$stage/"
 cp -R build/clang/{templates,materials,fonts,docs,textures} "$stage/"
-cp examples/startup-chair.toyfix* examples/crt-{signal,test-card}.shader "$stage/examples/"
+cp examples/tracking-shot.toyfix* examples/startup-chair.toyfix* examples/crt-{signal,test-card}.shader "$stage/examples/"
 mkdir -p "$stage/examples/looks" "$stage/examples/textures"
 cp examples/looks/tv-noise.shader "$stage/examples/looks/"
 cp examples/textures/{peeling-paint,zombie-diffuse}.ppm "$stage/examples/textures/"

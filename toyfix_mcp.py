@@ -66,6 +66,10 @@ TOOLS = {
         tool("keep_drop", "Keep the preview rig and optionally place the pose at a zero-based sample.", {"sample": FRAME}, optional=("sample",)),
         tool("cancel_drop", "Discard the Test Drop preview."),
         tool("set_release_cue", "Release a mesh or ragdoll at an absolute movie frame or on contact with a named collider. Omit both to clear.", {"name": TEXT, "frame": FRAME, "contact": TEXT}, optional=("frame","contact")),
+        tool("set_look_at", "Aim a node at a target pivot. Pass null to clear. Save explicitly.",
+             {"node": TEXT, "target": OPTIONAL_TEXT}),
+        tool("set_follow_position", "Add target world displacement from the current frame to the node's authored motion. Pass null to clear. Save explicitly.",
+             {"node": TEXT, "target": OPTIONAL_TEXT}),
         tool("get_body", "Inspect a mesh's effective rigid body settings.", {"name":TEXT}, read_only=True),
         tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Optional properties use solver defaults when omitted.",
              {"name":TEXT,"body":{"type":"string","enum":["none","static","dynamic","kinematic","switchable"]},
@@ -322,6 +326,8 @@ class ToyFix:
             elif "frame" in args:
                 cue = "frame " + str(args["frame"])
             return self.request(name, quoted_token(args["name"]) + " " + cue)
+        if name in {"set_look_at", "set_follow_position"}:
+            return self.request(name, f'{quoted_token(args["node"])} {quoted_token(args["target"] or "")}')
         if name == "get_body":
             return self.request(name, quoted_token(args["name"]))
         if name == "set_body":
@@ -524,8 +530,10 @@ def serve(app):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    executable = "toyfix.exe" if os.name == "nt" else "toyfix"
+    bundled = ROOT / executable
     parser.add_argument("--app", type=Path,
-                        default=ROOT / "build" / "clang" / ("toyfix.exe" if os.name == "nt" else "toyfix"))
+                        default=bundled if bundled.is_file() else ROOT / "build" / "clang" / executable)
     args = parser.parse_args()
     serve(ToyFix(args.app.resolve()))
 

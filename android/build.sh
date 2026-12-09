@@ -58,7 +58,7 @@ mkdir -p "$assets/materials" "$assets/examples/looks"
 cp materials/*.mat materials/*.shader "$assets/materials/"
 cp examples/looks/tv-noise.shader "$assets/examples/looks/"
 cp -R "$native"/templates/{empty.toyfix,studio-stool.toyfix*,zombie.toyfix*,textures} "$assets/templates/"
-cp examples/startup-chair.toyfix* examples/{crt-test-card,crt-signal}.shader "$assets/examples/"
+cp examples/tracking-shot.toyfix* examples/startup-chair.toyfix* examples/{crt-test-card,crt-signal}.shader "$assets/examples/"
 cp examples/textures/{peeling-paint,zombie-diffuse}.ppm "$assets/examples/textures/"
 
 # Opt in only for builds with a configured tablet pairing service.

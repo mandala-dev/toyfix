@@ -77,26 +77,7 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
         physics = std::make_unique<InteractivePhysics>(*activeEngine, looks.size(), spec.physicsSpeed);
         colliderAncestors = spec.addBodies(*physics,renderer.scene,frame);
     }
-    // A constraint reads the final positions of its parent and its target.
-    std::map<size_t, size_t> pending;
-    for (const auto& [name, target] : spec.lookAt) {
-        const auto node = findNode(name, false);
-        if (colliderAncestors.count(node) || !pending.emplace(node, findNode(target, false)).second)
-            throw std::runtime_error("Conflicting look_at binding: " + name);
-    }
-    while (!pending.empty()) {
-        auto dependsOnPending = [&](int node) {
-            for (; node >= 0; node = renderer.scene.objects[node].parent)
-                if (pending.count(node)) return true;
-            return false;
-        };
-        auto ready = std::find_if(pending.begin(), pending.end(), [&](const auto& link) {
-            return !dependsOnPending(renderer.scene.objects[link.first].parent) && !dependsOnPending(link.second);
-        });
-        if (ready == pending.end()) throw std::runtime_error("Cyclic look_at constraints");
-        lookAt.emplace_back(ready->first, ready->second);
-        pending.erase(ready);
-    }
+    lookAt = spec.orderedLookAt(renderer.scene);
     updateLookAt(renderer.scene, frame);
     for (const auto& [name, driver] : spec.materialDrivers) {
         const auto material = renderer.scene.materials.find(name);
@@ -386,6 +367,8 @@ bool InteractiveRun::updateLookAt(const Scene& scene, int frame) {
         const auto& object = scene.objects[node];
         auto base = scene.sequencePose(object, frame);
         if (object.parent >= 0) base = compose(world[object.parent], base);
+        // Native Follow Position may already have moved this legacy aiming node.
+        std::copy_n(world[node].begin()+12, 3, base.begin()+12);
         const auto aim = compose(inverseAffine(base), world[target]);
         const float x = aim[12], y = aim[13], z = aim[14];
         const float horizontal = std::hypot(x, z), length = std::hypot(horizontal, y);

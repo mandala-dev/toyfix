@@ -90,24 +90,6 @@ Matrix Object::localPose(int frame) const {
     return animation.empty() ? base : compose(base, animationMatrix(sampleAnimation(animation, frame)));
 }
 
-std::vector<Matrix> Scene::worldPoses(int frame, const std::vector<Matrix>* localOffsets) const {
-    std::vector<Matrix> world;
-    world.reserve(objects.size());
-    // Parents precede their children in the scene file.
-    for (const auto& object : objects) {
-        auto local = sequencePose(object, frame);
-        if (previewKey && previewKey->first == static_cast<int>(world.size()) &&
-            previewKey->second.frame == frame) {
-            const auto& base = object.poses.empty() ? identityMatrix :
-                object.poses[object.poses.size() == 1 ? 0 : frame];
-            local = compose(base, animationMatrix(previewKey->second));
-        }
-        if (localOffsets) local = compose(local, (*localOffsets)[world.size()]);
-        world.push_back(object.parent < 0 ? local : compose(world[object.parent], local));
-    }
-    return world;
-}
-
 void Scene::collectImages(ImageCatalog& catalog,const Object& object) {
     for (const auto& batch : object.batches)
         if (!batch.texturePath.empty()) registerImagePath(catalog,batch.texturePath);
@@ -398,6 +380,24 @@ Scene Scene::load(const fs::path& path) {
         }
         hasTrailer = bool(in >> magic);
     }
+    if (hasTrailer && magic == "TRACKING") {
+        size_t count;
+        read(in, count);
+        if (version < 4 || count > scene.objects.size()) throw std::runtime_error("Invalid tracking section");
+        for (size_t n = 0; n < count; ++n) {
+            size_t owner;
+            read(in, owner);
+            auto& tracking = scene.objects.at(owner).tracking;
+            if (tracking.active()) throw std::runtime_error("Duplicate tracking entry");
+            read(in, tracking.lookAt);
+            read(in, tracking.follow);
+            readFloats(in, tracking.followOrigin);
+            if (!tracking.active() || tracking.lookAt < -1 || tracking.follow < -1)
+                throw std::runtime_error("Invalid tracking targets");
+        }
+        scene.poseOrder();
+        hasTrailer = bool(in >> magic);
+    }
     if (hasTrailer) {
         if (magic != "SETTINGS") throw std::runtime_error("Unexpected data after scene");
         scene.settings.read(in,fs::absolute(path).lexically_normal().parent_path());
@@ -590,6 +590,15 @@ void Scene::save(const fs::path& path) const {
         for (size_t i = 0; i < objects.size(); ++i)
             if (auto &cue = objects[i].release)
                 out << i << ' ' << cue->frame << ' ' << std::quoted(cue->contact) << '\n';
+    }
+    const auto tracked = std::count_if(objects.begin(), objects.end(), [](const Object& o) { return o.tracking.active(); });
+    if (tracked) {
+        out << "TRACKING " << tracked << '\n';
+        for (size_t i = 0; i < objects.size(); ++i) {
+            const auto& t = objects[i].tracking;
+            if (t.active()) out << i << ' ' << t.lookAt << ' ' << t.follow << ' '
+                << t.followOrigin[0] << ' ' << t.followOrigin[1] << ' ' << t.followOrigin[2] << '\n';
+        }
     }
     settings.write(out,sceneDirectory);
     out.close();

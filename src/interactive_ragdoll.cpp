@@ -15,8 +15,8 @@
 #include <stdexcept>
 
 namespace {
-constexpr int tickRate = 60;
-constexpr float timestep = 1.f / tickRate;
+constexpr int tickRate = InteractiveStepClock::stepsPerSecond;
+constexpr float timestep = InteractiveStepClock::step;
 constexpr int durationTicks = tickRate * 4;
 
 btVector3 column(const Matrix& m, int c) {

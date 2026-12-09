@@ -12,6 +12,9 @@ struct BodySettings {
     Vector size{};
     std::optional<Vector> push;
     std::optional<float> friction, restitution, density;
+    float effectiveFriction() const { return friction.value_or(.65f); }
+    float effectiveRestitution() const { return restitution.value_or(.12f); }
+    float effectiveDensity() const { return density.value_or(1.f); }
     bool localPush = false;
     bool startsKinematic() const { return body == "kinematic" || body == "switchable"; }
     bool operator==(const BodySettings& other) const;

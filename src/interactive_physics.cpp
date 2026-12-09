@@ -15,7 +15,6 @@ constexpr float timestep = InteractiveStepClock::step;
 q3Vec3 column(const Matrix& matrix, int index) {
     return {matrix[4 * index], matrix[4 * index + 1], matrix[4 * index + 2]};
 }
-constexpr float restitution = .12f;
 using Vector = PhysicsCollider::Vector;
 using Shape = PhysicsCollider::Shape;
 using Joint = PhysicsCollider::Joint::Kind;
@@ -88,9 +87,9 @@ struct InteractivePhysics::Backend::Qu3eWorld final : Backend, q3ContactListener
             local.position = local.rotation * toQu3e(offset);
             q3BoxDef box;
             box.Set(local, toQu3e(size));
-            box.SetFriction(spec.friction.value_or(.65f));
-            box.SetRestitution(spec.restitution.value_or(restitution));
-            box.SetDensity(spec.density.value_or(1));
+            box.SetFriction(spec.effectiveFriction());
+            box.SetRestitution(spec.effectiveRestitution());
+            box.SetDensity(spec.effectiveDensity());
             box.SetSensor(spec.sensor);
             created->AddBox(box);
         };
@@ -188,9 +187,9 @@ struct InteractivePhysics::Backend::ReactWorld final : Backend, rp::EventListene
                                     initial[2], initial[6], initial[10]);
         auto addShape = [&](rp::CollisionShape* shape, const Vector& offset) {
             auto* collider = body->addCollider(shape, rp::Transform(rotation * toReact(offset), rp::Quaternion(rotation)));
-            collider->getMaterial().setFrictionCoefficient(spec.friction.value_or(.65f));
-            collider->getMaterial().setBounciness(spec.restitution.value_or(restitution));
-            collider->getMaterial().setMassDensity(spec.density.value_or(1));
+            collider->getMaterial().setFrictionCoefficient(spec.effectiveFriction());
+            collider->getMaterial().setBounciness(spec.effectiveRestitution());
+            collider->getMaterial().setMassDensity(spec.effectiveDensity());
             collider->setCollisionCategoryBits(spec.layers.value_or(1));
             collider->setCollideWithMaskBits(spec.layers.value_or(1));
             collider->setIsTrigger(spec.sensor);
@@ -334,7 +333,7 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
             }
             shape = actor.compound.get();
         }
-        const float density = spec.density.value_or(1);
+        const float density = spec.effectiveDensity();
         const float mass = dynamic ? volume * density : 0.0f;
         if (dynamic || spec.body == "switchable") actor.dynamicMass = volume * density;
         btVector3 inertia(0, 0, 0);
@@ -343,8 +342,8 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
         info.m_startWorldTransform.setOrigin({initial[12], initial[13], initial[14]});
         if (spec.shape == Shape::plane) info.m_startWorldTransform.setBasis(rotation);
         // Bullet multiplies the two surface coefficients at a contact.
-        info.m_friction = std::sqrt(spec.friction.value_or(.65f));
-        info.m_restitution = std::sqrt(spec.restitution.value_or(restitution));
+        info.m_friction = std::sqrt(spec.effectiveFriction());
+        info.m_restitution = std::sqrt(spec.effectiveRestitution());
         info.m_angularDamping = .1f;
         actor.body = std::make_unique<btRigidBody>(info);
         actor.body->setUserIndex(static_cast<int>(node));
@@ -852,7 +851,7 @@ Matrix InteractivePhysics::dynamicModel(size_t node) const {
 void InteractivePhysics::captureTake(const Scene& scene, const std::vector<Matrix>& offsets) {
     const int last = scene.end - scene.start;
     if (!take || take->last() >= last) return;
-    const double next = takeFrame + scene.fps * (1.0 / 60.0);
+    const double next = takeFrame + scene.fps * InteractiveStepClock::step;
     const int firstSample = take->last() + 1;
     const int lastSample = static_cast<int>(std::min(next + 1e-8, static_cast<double>(last)));
     for (size_t i = 0; i < take->tracks.size(); ++i) {
@@ -909,7 +908,7 @@ bool InteractivePhysics::tick(const Scene& scene, bool playing, std::vector<Matr
     for (int step = 0; step < steps; ++step) {
         if (kinematicFrame) {
             const double previous = *kinematicFrame;
-            if (playing) *kinematicFrame = std::min(*kinematicFrame + timestep * scene.fps,
+            if (playing) *kinematicFrame = std::min(*kinematicFrame + InteractiveStepClock::step * scene.fps,
                                                     static_cast<double>(scene.end - scene.start));
             changed |= *kinematicFrame != previous;
         }

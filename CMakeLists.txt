@@ -55,6 +55,7 @@ target_sources(toyfix PRIVATE
     src/spline.cpp
     src/sequence.cpp
     src/scene.cpp
+    src/node_tracking.cpp
     src/scene_files.cpp
     src/scene_stage.cpp
     src/shader_source.cpp

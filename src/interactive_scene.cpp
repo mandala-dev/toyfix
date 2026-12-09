@@ -295,6 +295,32 @@ std::set<size_t> InteractiveSpec::addBodies(InteractivePhysics &simulation, cons
     return ancestors;
 }
 
+std::vector<std::pair<size_t,size_t>> InteractiveSpec::orderedLookAt(const Scene& scene) const {
+    // Scene tracking and legacy interactive bindings share one dependency graph.
+    std::map<size_t,size_t> legacy;
+    auto find = [&](const std::string& name) {
+        auto it = std::find_if(scene.objects.begin(), scene.objects.end(),
+                               [&](const Object& o) { return o.matchesSidecarName(name); });
+        if (it == scene.objects.end()) throw std::runtime_error("Unknown look_at node: " + name);
+        return size_t(it - scene.objects.begin());
+    };
+    for (const auto& [owner,target] : lookAt) {
+        const auto node = find(owner);
+        if (scene.objects[node].tracking.lookAt < 0 && !legacy.emplace(node, find(target)).second)
+            throw std::runtime_error("Duplicate look_at on " + owner);
+    }
+    for (size_t i = 0; i < scene.objects.size(); ++i) {
+        if (!colliderFor(scene.objects[i])) continue;
+        for (int p = int(i); p >= 0; p = scene.objects[p].parent)
+            if (scene.objects[p].tracking.active() || legacy.count(p))
+                throw std::runtime_error("Tracking would move the collider " + scene.objects[i].name);
+    }
+    std::vector<std::pair<size_t,size_t>> ordered;
+    for (int node : scene.poseOrder(legacy))
+        if (auto it = legacy.find(node); it != legacy.end()) ordered.push_back(*it);
+    return ordered;
+}
+
 void InteractiveSpec::applyBodyEdits(const Scene &scene) {
     bool firstBodies = physics.empty();
     for (const auto &node : scene.objects) {
