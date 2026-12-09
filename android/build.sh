@@ -61,8 +61,16 @@ cp -R "$native"/templates/{empty.toyfix,studio-stool.toyfix*,zombie.toyfix*,text
 cp examples/startup-chair.toyfix* examples/{crt-test-card,crt-signal}.shader "$assets/examples/"
 cp examples/textures/{peeling-paint,zombie-diffuse}.ppm "$assets/examples/textures/"
 
-javac -source 8 -target 8 -bootclasspath "$platform" -d "$work/classes" \
-    "$TOYFIX_SDL_SOURCE"/android-project/app/src/main/java/org/libsdl/app/*.java android/ToyFixActivity.java
+# Opt in only for builds with a configured tablet pairing service.
+if [[ -n ${TOYFIX_PAIRING_URL:-} ]]; then
+    [[ "$TOYFIX_PAIRING_URL" == https://* ]] || { echo "Pairing requires HTTPS" >&2; exit 1; }
+    printf '%s' "$TOYFIX_PAIRING_URL" > "$work/assets/pairing-url"
+    if [[ -n ${TOYFIX_PAIRING_CA:-} && $play == false ]]; then
+        cp "$TOYFIX_PAIRING_CA" "$work/assets/pairing-ca.pem"
+    fi
+fi
+javac -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$work/classes" \
+    "$TOYFIX_SDL_SOURCE"/android-project/app/src/main/java/org/libsdl/app/*.java android/*.java
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$platform" --output "$work/dex" "$work/classes.jar"
 "$tools/aapt2" link -I "$platform" --manifest android/AndroidManifest.xml \

@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "fbx_import.hpp"
 #include "node_names.hpp"
 #include "skin.hpp"
@@ -42,9 +43,9 @@ fs::path textureFile(const ufbx_texture& texture, const fs::path& source) {
         if (name.empty()) continue;
         auto path = fs::u8path(name);
         auto relative = source.parent_path() / path;
-        if (fs::is_regular_file(relative)) return relative;
+        if (projectExists(relative) && !fs::is_directory(relative)) return relative;
         relative = source.parent_path() / path.filename();
-        if (fs::is_regular_file(relative)) return relative;
+        if (projectExists(relative) && !fs::is_directory(relative)) return relative;
     }
     throw std::runtime_error("Missing FBX texture: " + string(texture.relative_filename));
 }
@@ -62,7 +63,7 @@ struct Textures {
         auto content = texture.content;
         if (!content.size && texture.video) content = texture.video->content;
         if (!content.size) {
-            std::ifstream input(textureFile(texture, source), std::ios::binary | std::ios::ate);
+            ProjectInput input(textureFile(texture, source), std::ios::binary | std::ios::ate);
             const auto size = input.tellg();
             if (size <= 0 || size > 128 * 1024 * 1024)
                 throw std::runtime_error("Cannot read FBX texture");
@@ -282,7 +283,18 @@ std::vector<Object> importFbx(const fs::path& source, const fs::path& project,
     options.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_HELPER_NODES;
     ufbx_error error{};
     const auto filename = source.u8string();
-    const FbxScene scene(ufbx_load_file_len(filename.data(), filename.size(), &options, &error), ufbx_free_scene);
+    auto load = [&] {
+#ifdef __ANDROID__
+        if (isAndroidDocument(source)) {
+            ProjectInput input(source,std::ios::binary);
+            if (!input) throw std::runtime_error("Cannot read FBX document");
+            std::string bytes{std::istreambuf_iterator<char>(input),{}};
+            return ufbx_load_memory(bytes.data(),bytes.size(),&options,&error);
+        }
+#endif
+        return ufbx_load_file_len(filename.data(),filename.size(),&options,&error);
+    };
+    const FbxScene scene(load(),ufbx_free_scene);
     if (!scene) throw fbxError(error);
     if (!scene->meshes.count) throw std::runtime_error("The FBX contains no meshes");
 

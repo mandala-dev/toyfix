@@ -25,7 +25,7 @@ foreach(component IN ITEMS LinearMath BulletCollision BulletDynamics)
 endforeach()
 
 if(ANDROID)
-    add_library(toyfix SHARED)
+    add_library(toyfix SHARED src/android_documents.cpp)
 else()
     add_executable(toyfix)
 endif()

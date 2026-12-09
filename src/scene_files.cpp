@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "material_files.hpp"
 #include "scene_files.hpp"
 #include "record_set.hpp"
@@ -33,7 +34,7 @@ void saveAssignments(const Scene& scene, const fs::path& file) {
 } // namespace
 
 void loadAssignments(Renderer& renderer, const fs::path& file, bool strict) {
-    if (!fs::exists(file)) return;
+    if (!projectExists(file)) return;
     bool records=renderer.scene.language!=ProjectLanguage::legacy;
     std::istringstream in(readProjectRecords(file,"TOYFIX_ASSIGNMENTS 1"));
     std::string tag;
@@ -89,6 +90,13 @@ public:
         // Back up every original before making the first replacement. The
         // staged paths are siblings so each replacement stays on one volume.
         for (auto& file : files) {
+#ifdef __ANDROID__
+            if (isAndroidDocument(file.destination)) {
+                file.hadOriginal = projectExists(file.destination);
+                if (file.hadOriginal) copyProjectFile(file.destination,file.backup);
+                continue;
+            }
+#endif
             const auto status = fs::symlink_status(file.destination);
             file.hadOriginal = fs::exists(status);
             if (!file.hadOriginal) continue;
@@ -98,6 +106,15 @@ public:
         }
         try {
             for (auto& file : files) {
+#ifdef __ANDROID__
+                if (isAndroidDocument(file.destination)) {
+                    // A provider can fail after truncating its output stream.
+                    file.installed = true;
+                    if (file.removeOnly) removeAndroidDocument(file.destination);
+                    else writeAndroidDocument(file.destination,file.staged);
+                    continue;
+                }
+#endif
                 if (file.removeOnly) fs::remove(file.destination);
                 else fs::rename(file.staged, file.destination);
                 file.installed = true;
@@ -107,6 +124,19 @@ public:
             for (auto it = files.rbegin(); it != files.rend(); ++it) {
                 if (!it->installed) continue;
                 std::error_code failure;
+#ifdef __ANDROID__
+                if (isAndroidDocument(it->destination)) {
+                    try {
+                        if (it->hadOriginal) writeAndroidDocument(it->destination,it->backup);
+                        else removeAndroidDocument(it->destination);
+                    } catch (const std::exception& e) {
+                        it->keepBackup = it->hadOriginal;
+                        recovery += "\n"+std::string(e.what());
+                        if (it->keepBackup) recovery += "\nOriginal saved at "+it->backup.u8string();
+                    }
+                    continue;
+                }
+#endif
                 if (it->hadOriginal) fs::rename(it->backup, it->destination, failure);
                 else fs::remove(it->destination, failure);
                 if (failure) {
@@ -125,23 +155,26 @@ public:
 void saveSceneBundle(const Scene& scene, const fs::path& path,
                      const Scene::AnimationTracks& tracks, bool writeAnimation, bool writeRecording,
                      const fs::path& copyFrom) {
+#ifdef __ANDROID__
+    if (isAndroidDocument(path)) fs::create_directories(path.parent_path());
+#endif
     auto staged = path;
     staged += "." + newWindowId() + ".pending";
     BundleSave bundle;
     const auto catalog = projectFile(path,"images",scene.language);
-    if (!scene.images.empty() || fs::exists(catalog)) {
+    if (!scene.images.empty() || projectExists(catalog)) {
         const auto temp = projectFile(staged,"images",scene.language);
         bundle.add(catalog,temp);
         writeProjectImages(scene.images,temp);
     }
     const auto manifest = projectFile(path,"mat",scene.language);
-    if (!scene.materials.empty() || fs::exists(manifest)) {
+    if (!scene.materials.empty() || projectExists(manifest)) {
         const auto temp = projectFile(staged,"mat",scene.language);
         bundle.add(manifest, temp);
         writeProjectMaterials(scene.materials, temp);
     }
     const auto assignments = assignmentsPath(path,scene.language);
-    const bool writeAssignments = fs::exists(assignments) ||
+    const bool writeAssignments = projectExists(assignments) ||
         std::any_of(scene.objects.begin(), scene.objects.end(),
                     [](const Object& node) { return !node.shaderPath.empty(); });
     if (writeAssignments) bundle.add(assignments, assignmentsPath(staged,scene.language));
@@ -151,8 +184,8 @@ void saveSceneBundle(const Scene& scene, const fs::path& path,
         auto script=projectFile(source,"inter",scene.language);
         auto temp=projectFile(staged,"inter",scene.language);
         auto dest=projectFile(path,"inter",scene.language);
-        if(fs::exists(script)) { bundle.add(dest,temp); fs::copy_file(script,temp); }
-        else if(fs::exists(dest)) bundle.add(dest,temp,true);
+        if(projectExists(script)) { bundle.add(dest,temp); copyProjectFile(script,temp); }
+        else if(projectExists(dest)) bundle.add(dest,temp,true);
     }
     for (const std::string suffix : {".inter", ".ragdoll"}) {
         if(scene.language!=ProjectLanguage::legacy) continue;
@@ -161,15 +194,15 @@ void saveSceneBundle(const Scene& scene, const fs::path& path,
         const auto original = fs::path(source) += suffix;
         const auto destination = fs::path(path) += suffix;
         const auto temp = fs::path(staged) += suffix;
-        if (fs::exists(original) || (interactive && writeRecording)) {
+        if (projectExists(original) || (interactive && writeRecording)) {
             bundle.add(destination, temp);
             if (interactive) {
                 writeInteractiveSidecar(original, temp, writeRecording ? &scene.recordSet : nullptr);
                 const auto result = InteractiveSpec::load(temp);
                 if (writeRecording && result.recordNodes != scene.recordSet)
                     throw std::runtime_error("Cannot serialize the recording set");
-            } else fs::copy_file(original, temp);
-        } else if (fs::exists(destination)) bundle.add(destination, temp, true);
+            } else copyProjectFile(original, temp);
+        } else if (projectExists(destination)) bundle.add(destination, temp, true);
     }
     bundle.add(path, staged);
     scene.save(staged);

@@ -4,10 +4,11 @@
 
 class BodyEditor {
   public:
-    enum class Action { stay, apply, cancel };
+    enum class Action { stay, close };
     BodyEditor(const Object &node, const BodySettings *inherited);
     const std::string name;
-    BodySettings draft;
+    BodySettings draft, applied;
+    bool dragging() const { return dragPush || dragAxis >= 0; }
     std::string error;
     void layout(int width, int height, const Matrix &world, const Camera &camera);
     void draw(bitgui::Canvas &canvas);
@@ -17,6 +18,7 @@ class BodyEditor {
     std::optional<std::pair<SDL_TouchID, SDL_FingerID>> finger;
     Action key(SDL_Keycode key);
     void cancelPointer() {
+        if (dragging()) draft = applied;
         dragAxis = pressed = -1;
         dragPush = false;
     }
@@ -52,4 +54,5 @@ class BodyEditor {
     void fitShape();
     void finishNumber(bitgui::NumberPad::Action a);
     bitgui::CalloutRow rowBox(int index) const;
+    bitgui::CalloutRow closeBox() const;
 };

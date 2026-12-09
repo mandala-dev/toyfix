@@ -24,6 +24,7 @@ BodyEditor::BodyEditor(const Object &node, const BodySettings *inherited) : name
         draft.body = "none";
         draft.size = fitted;
     }
+    applied = draft;
     if (draft.body == "none")
         show(Page::body);
 }
@@ -94,8 +95,6 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
             if (draft.body == "dynamic" || draft.body == "switchable")
                 row("Push");
         }
-        row("Apply");
-        row("Cancel");
         break;
     case Page::body:
         for (auto b : bodies)
@@ -137,11 +136,7 @@ BodyEditor::Action BodyEditor::activate() {
     if (r.field) {
         pad.emplace(value(*r.field));
         error.clear();
-    } else if (r.label == "Cancel")
-        return Action::cancel;
-    else if (r.label == "Apply")
-        return Action::apply;
-    else if (r.label == "Back")
+    } else if (r.label == "Back")
         show(Page::main);
     else if (page == Page::body) {
         draft.body = bodies[cursor];
@@ -220,13 +215,14 @@ std::optional<BodyEditor::Action> BodyEditor::handleInput(const SDL_Event& e, co
 }
 
 BodyEditor::Action BodyEditor::key(SDL_Keycode k) {
+    if (k == SDLK_X) return Action::close;
     if (pad) {
         finishNumber(pad->key(k));
         return Action::stay;
     }
     if (k == SDLK_ESCAPE) {
         if (page == Page::main)
-            return Action::cancel;
+            return Action::close;
         show(Page::main);
     }
     auto n = rows().size();
@@ -240,6 +236,10 @@ BodyEditor::Action BodyEditor::key(SDL_Keycode k) {
 }
 bitgui::CalloutRow BodyEditor::rowBox(int i) const {
     return {panel.x, panel.y - (i + 1) * rowHeight, panel.width, rowHeight};
+}
+bitgui::CalloutRow BodyEditor::closeBox() const {
+    const int side = std::min(panel.width, panel.height);
+    return {panel.x + panel.width - side, panel.y, side, panel.height};
 }
 void BodyEditor::layout(int w, int h, const Matrix &pose, const Camera &cam) {
     world = pose;
@@ -370,14 +370,16 @@ void BodyEditor::draw(bitgui::Canvas &c) {
             c.rect(int(p->x) - 5, int(p->y) - 5, 10, 10, orange);
             bitgui::drawBdfLine(c, std::string(1, "XYZ"[i]), int(p->x) + 7, view.width, int(p->y), orange);
         }
-    bitgui::HudControl(panel).button(c, "Physics | " + name);
+    const auto close = closeBox();
+    bitgui::HudControl({panel.x, panel.y, panel.width-close.width, panel.height}).button(c, "Physics | " + name);
+    bitgui::HudControl(close).closeButton(c, "Close physics editor (X)");
     auto r = rows();
     if (pad) {
         bitgui::HudControl(rowBox(0)).button(c, pad->value());
         pad->draw(c, keypad);
     } else
         for (size_t i = 0; i < r.size(); ++i)
-            bitgui::HudControl(rowBox(int(i))).choice(c, r[i].label, i == cursor);
+            bitgui::HudControl(rowBox(int(i))).choice(c, r[i].label, i == cursor, r[i].label == "Back");
     if (!error.empty())
         bitgui::drawCalloutColumn(c, {error}, view.width, view.height, 0, bitgui::CalloutAnchor::center,
                                   view.width - 8);
@@ -465,6 +467,18 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
                 }
                 return Action::stay;
             }
+    constexpr int closeTarget = -2;
+    if (down && closeBox().contains(x,y)) {
+        pressed = closeTarget;
+        return Action::stay;
+    }
+    if (pressed == closeTarget) {
+        if (up) {
+            pressed = -1;
+            if (closeBox().contains(x,y)) return Action::close;
+        }
+        return Action::stay;
+    }
     if (pad) {
         if (up)
             finishNumber(pad->press(x, y, keypad));

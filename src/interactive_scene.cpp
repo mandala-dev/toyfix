@@ -1,10 +1,11 @@
+#include "project_input.hpp"
 #include <algorithm>
 #include "interactive_scene.hpp"
 
 InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs::path>* lookLines) {
     InteractiveSpec result;
-    if (!fs::exists(path)) return result;
-    std::ifstream in(path);
+    if (!projectExists(path)) return result;
+    ProjectInput in(path);
     std::string line, section, entry;
     bool version = false, looks = false;
     std::set<std::string> sections;

@@ -1,4 +1,5 @@
 #include "spline.hpp"
+#include "project_input.hpp"
 #include "body_editor.hpp"
 #include "auto_ragdoll.hpp"
 #include <bitgui/viewport_bar.hpp>
@@ -77,7 +78,7 @@
 #endif
 
 #ifdef __ANDROID__
-#include <jni.h>
+#include "android_pairing.hpp"
 static constexpr int touchSampleComplete = 7;
 
 extern "C" JNIEXPORT void JNICALL
@@ -146,6 +147,10 @@ void chooseFile(SDL_Window* window, bool shader, bool allowImport = true) {
     static const SDL_DialogFileFilter shaders[] = {{"ToyFX fragment shaders", "shader"}};
     // SDL's callback may run on a different thread.
     static int sceneCode = sceneDialog, shaderCode = shaderDialog;
+#ifdef __ANDROID__
+    pickAndroidDocument(shader ? AndroidPicker::shader : allowImport ? AndroidPicker::sceneOrFbx : AndroidPicker::scene);
+    return;
+#endif
 #ifdef _WIN32
     if (!shader) {
         openWindowsSceneDialog(window, allowImport, dialogResult, &sceneCode);
@@ -1721,14 +1726,18 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         static const SDL_DialogFileFilter filter[] = {{"ToyFix scene", "toyfix"}};
         const auto suggested = untitled ? fs::current_path() / "Untitled.toyfix" : path;
         choosingSceneSave = true;
+#ifdef __ANDROID__
+        pickAndroidDocument(AndroidPicker::save,suggested.filename());
+#else
         SDL_ShowSaveFileDialog(saveDialogResult, &saveCode, window, filter, 1, suggested.u8string().c_str());
+#endif
     };
     auto updateProjectTitle = [&] {
         SDL_SetWindowTitle(window, ("Toyfix|" + (untitled ? std::string("Untitled") : path.stem().u8string())).c_str());
     };
     auto save = [&](fs::path destination = {}) {
         if (untitled && destination.empty()) throw std::runtime_error("Choose a project filename with Ctrl+S");
-        const bool saveAs = !destination.empty() &&
+        const bool saveAs = !destination.empty() && destination != path &&
             (untitled || !(fs::exists(destination) && fs::equivalent(path, destination)));
         if (untitled && fs::exists(destination) && fs::equivalent(path, destination))
             throw std::runtime_error("Choose a filename outside the source template");
@@ -2193,9 +2202,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
             if (choiceMenu == ChoiceMenu::textureImages) {
                 if (row==textureIds.size()) {
+#ifdef __ANDROID__
+                    pickAndroidDocument(AndroidPicker::image);
+#else
                     static int code=imageDialog;
                     static SDL_DialogFileFilter filters[]={{"Texture images","png;jpg;jpeg;ppm"}};
                     SDL_ShowOpenFileDialog(dialogResult,&code,window,filters,1,nullptr,false);
+#endif
                 } else changeMaterialProperty(textureMaterial,textureSlot,{1,{float(textureIds.at(row))}},textureFrame);
                 return;
             }
@@ -2210,9 +2223,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 return;
             }
             if (kind == "Import FBX...") {
+#ifdef __ANDROID__
+                pickAndroidDocument(AndroidPicker::fbx);
+#else
                 static int code = sceneDialog;
                 static const SDL_DialogFileFilter filters[] = {{"FBX scene", "fbx"}};
                 SDL_ShowOpenFileDialog(dialogResult, &code, window, filters, 1, nullptr, false);
+#endif
                 return;
             }
             std::string name = kind;
@@ -2404,19 +2421,18 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         seek(at);
         status = "Moved to frame " + std::to_string(absolute);
     };
-    auto confirmNameEdit = [&] {
+    auto renameSelected = [&](const std::string& name) {
         auto& node = scene.objects[selected];
-        const auto& name = inlineEdit->text;
         if (name.find_first_not_of(" \t") == std::string::npos) {
-            status = "Enter a node name";
+            throw std::runtime_error("Enter a node name");
         } else if (name == node.name) {
-            stopInlineEdit();
+            return;
         } else if (!validNewNodeName(name)) {
-            status = "Node names cannot contain spaces";
+            throw std::runtime_error("Node names cannot contain spaces");
         } else if (std::any_of(scene.objects.begin(), scene.objects.end(), [&](const Object& other) {
             return &other != &node && other.matchesSidecarName(name);
         })) {
-            status = "That node name is already in use";
+            throw std::runtime_error("That node name is already in use");
         } else {
             auto before = scene.objects;
             if (node.sidecarName.empty()) node.sidecarName = node.name;
@@ -2428,8 +2444,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     if (cut.second == node.name) cut.second = name;
             node.name = name;
             history.record(std::move(before), selected, {}, std::move(cuts));
-            stopInlineEdit();
         }
+        redraw = true;
+    };
+    auto confirmNameEdit = [&] {
+        try {
+            renameSelected(inlineEdit->text);
+            stopInlineEdit();
+        } catch (const std::exception& e) { status = e.what(); }
         redraw = true;
     };
     auto browseFolder = [&](const fs::path& folder, bool setRoot) {
@@ -2753,7 +2775,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 
         } else if (canEditVertices()) {
             meshEdit = true;
-            status = "Vertex edit: click, Shift+click, A select all, M move, S scale";
+            status = "Vertex edit: tap to add/remove, A select all, M move, S scale";
         } else {
             status = "Select one mesh or spline to edit its points";
         }
@@ -2910,12 +2932,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     using Bar = bitgui::ViewportBar;
     bitgui::ViewportBarInput barInput;
     barInput.focusDoubleTap = true;
-    barInput.select(true);
-    auto viewportSelects = [&] {
-        return barInput.selecting() || (!barInput.holdingMode() && (meshEdit || editingPoints()));
-    };
     bitgui::Tooltips tips;
     bool showControlLabels=false;
+    const auto handednessFile = []() -> std::string {
+        std::unique_ptr<char, decltype(&SDL_free)> dir(SDL_GetPrefPath("ToyFix","ToyFix"), SDL_free);
+        return dir ? std::string(dir.get()) + "left-handed-toolbar" : std::string{};
+    }();
+    bool leftHanded = !handednessFile.empty() && SDL_GetPathInfo(handednessFile.c_str(), nullptr);
+    auto toggleHandedness = [&] {
+        if (handednessFile.empty()) {
+            status = "Cannot locate ToyFix preferences";
+        } else if (leftHanded ? SDL_RemovePath(handednessFile.c_str())
+                              : SDL_SaveFile(handednessFile.c_str(), "1", 1)) {
+            leftHanded = !leftHanded;
+        } else {
+            status = std::string("Cannot save toolbar preference: ") + SDL_GetError();
+        }
+        redraw = true;
+    };
     using Button = Bar::Button;
     std::optional<Button> panel;
     std::vector<MenuItem> panelItems;
@@ -2978,7 +3012,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto recordingRun = [&] { return run && (run->recordingTake() || run->recordingRagdoll()); };
     auto viewportBar = [&](int width, int height) {
         const bool modal = navigator || transformMenu;
-        Bar result(width, height, timelineVisible, barInput.permanentSelect(), interactive, 8);
+        Bar result(width, height, timelineVisible, interactive, 8);
+        result.setMirrored(leftHanded);
         if (modal || transformMode || interactive) result.clearTools(interactive && !recordingRun() && !modal && !transformMode);
         if (!timelineVisible) return result;
         if (modal) {
@@ -3005,9 +3040,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
         } else if (timelineVisible) {
             const bool dirty = isDirty();
-            result.append(Button::project, true, true, panel == Button::project);
-            result.append(Button::save, false, dirty, dirty);
-            result.append(Button::window, false, true, panel == Button::window);
+            result.append(Button::zoomExtents);
+            result.appendTrailing(Button::project, true, true, panel == Button::project);
+            result.appendTrailing(Button::save, false, dirty, dirty);
+            result.appendTrailing(Button::window, false, true, panel == Button::window);
             result.append(Button::object, true, true, panel == Button::object);
             result.append(Button::vertexEdit, false, canEditVertices(), meshEdit || editingPoints());
             result.append(Button::deleteObject, false, selected >= 0 && !meshEdit && editStrip < 0 && !scene.previewClip && !previewSkin);
@@ -3027,7 +3063,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         return result;
     };
-    enum class SettingControl { snap, aa, setup, labels, scale, rotate, move, back, physics, firstItem };
+    enum class SettingControl { snap, aa, setup, labels, handedness, scale, rotate, move, back, physics, firstItem };
     bitgui::HudControlPointer<SettingControl> controlPointer;
     auto openPhysics = [&] {
         if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
@@ -3063,7 +3099,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             return SettingControl::physics;
         if (panel == Button::window && timelineVisible && controlsVisible()) {
             const int first = int(gizmoSetup ? SettingControl::scale : SettingControl::snap);
-            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::labels);
+            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::handedness);
             for (int i = first; i <= last; ++i) {
                 auto id = static_cast<SettingControl>(i);
                 if (widget(id,width,height).contains(x,y)) return id;
@@ -3434,12 +3470,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 }, hudAccent);
         }
         if (hasToolbar())
-            viewportBar(width, height).draw(canvas, viewportSelects(), hudAccent, barInput.extending(), showControlLabels,
+            viewportBar(width, height).draw(canvas, barInput.selecting(), hudAccent, showControlLabels,
                 [](Button b)->Bar::Help {
                     switch(b) {
                     case Button::power: return {{}, "Show or hide controls (Ctrl+T)"};
-                    case Button::mode: return {{}, "Hold to use the other mode; double-tap to switch Pick / Orbit"};
-                    case Button::shift: return {{}, "Multi-select: Shift-click or tap objects to extend selection"};
+                    case Button::mode: return {{}, "Tap to switch Pick / Orbit (Alt+1 / Alt+2)"};
+                    case Button::zoomExtents: return {{}, "Fit the whole scene in the viewport (Home)"};
                     case Button::focus: return {{}, "Tap to frame selection (F). Double-tap to deselect all."};
                     case Button::gamepad: return {{}, "Interactive mode (F5 to enter, Esc to exit)"};
                     case Button::save: return {{}, "Save project (Ctrl+S)"};
@@ -3471,6 +3507,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 widget(SettingControl::rotate,width,height).toggle(canvas,"Rotate",gizmoTypes[1]);
                 widget(SettingControl::scale,width,height).toggle(canvas,"Scale",gizmoTypes[2]);
             } else {
+                widget(SettingControl::handedness,width,height).toggle(canvas,"Left-handed toolbar",leftHanded,"Mirror toolbar positions (F9, H)");
                 widget(SettingControl::labels,width,height).toggle(canvas,"Show control labels",showControlLabels);
                 widget(SettingControl::setup,width,height).button(canvas,"Gizmo setup >");
                 widget(SettingControl::snap,width,height).toggle(canvas,vertexSnap ? "Snap On" : "Snap Off",vertexSnap);
@@ -3670,6 +3707,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         }
         openToolbarMenu("Auto Ragdoll", std::move(items));
     };
+#ifdef __ANDROID__
+    AndroidPairing pairing;
+#endif
     auto togglePanel = [&](Button button) {
         if (panel == button) { panel.reset(); return; }
         panelItems.clear();
@@ -3680,6 +3720,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             panelItems = {{"New", [&]{ switchDocument({{},false,true}); }},
                           {"Open", [&]{ chooseFile(window,false); }},
                           {"Save As", [&]{ requestSave(true); }}};
+#ifdef __ANDROID__
+            panelItems.emplace_back("Open project folder", []{ pickAndroidDocument(AndroidPicker::folder); });
+            if (pairing.available())
+                panelItems.emplace_back(pairing.token.empty() ? "Connect to ChatGPT" : "Disconnect ChatGPT", [&]{
+                    if (pairing.token.empty()) status = "Pairing code: " + pairing.connect(control.mailbox());
+                    else { pairing.disconnect(); status = "ChatGPT disconnected"; }
+                });
+#endif
             break;
         case Button::object:
             if (!meshEdit) panelItems.emplace_back("Add object",openAddMenu);
@@ -3709,10 +3757,18 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         catch (const std::exception& e) { status = e.what(); }
         redraw = true;
     };
-    auto toolbarCommand = [&](Button button) {
+    auto zoomExtents = [&](Viewport view, int bottomInset) {
+        finishViewGesture();
+        status = navigate([&](Navigation& n) {
+            return frameSceneExtents(scene, frame, n, view.width, view.height, bottomInset);
+        }) ? "" : "No geometry to frame";
+        redraw = true;
+    };
+    auto toolbarCommand = [&](Button button, Viewport view, int bottomInset) {
         switch (button) {
         case Button::window: case Button::project: case Button::object:
         case Button::physics: case Button::recording: togglePanel(button); break;
+        case Button::zoomExtents: zoomExtents(view, bottomInset); break;
         case Button::save: requestSave(false); break;
         case Button::vertexEdit: toggleVertexMode(); break;
         case Button::deleteObject: deleteSelected(); break;
@@ -3816,6 +3872,26 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         };
         control.publish(state);
         control.poll([&](const std::string& command, const std::string& argument) {
+#ifdef __ANDROID__
+            if (command == "paired_selection" || command == "paired_rename") {
+                std::istringstream input(argument);
+                std::string token, expected, name;
+                long long deadline = 0;
+                input >> token >> deadline;
+                auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                if (pairing.token.empty() || token != pairing.token || now >= deadline)
+                    throw std::runtime_error("Pairing or request expired");
+                if (command == "paired_rename") {
+                    if (interactive || !canNavigateViewport() || meshEdit || !secondarySelection.empty() ||
+                        groupSelected || selected < 0 || !(input >> std::quoted(expected) >> std::quoted(name)) ||
+                        scene.objects[selected].name != expected)
+                        throw std::runtime_error("Select the expected single object in Object mode first");
+                    renameSelected(name);
+                }
+                return std::string("{\"selected\":") + (selected < 0 ? "null" : jsonString(scene.objects[selected].name)) + "}";
+            }
+#endif
             if (command == "get_state") return state();
             if (command == "test_drop" || command == "set_drop_bone" || command == "keep_drop" ||
                 command == "cancel_drop" || command == "set_release_cue") {
@@ -3904,7 +3980,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 return result.str();
             }
             if (bodyEditor)
-                throw std::runtime_error("Apply or cancel the physics edit first");
+                throw std::runtime_error("Close the physics editor first");
             if(pathPreview) throw std::runtime_error("Leave spline preview before editing the project");
             if (command=="eval_project") {
                 if(!projectScript) throw std::runtime_error("The project has no selected language");
@@ -4340,7 +4416,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         updateInputGeometry();
         auto pixelX = [&](float x) { return space.inputX(x); };
         auto pixelY = [&](float y) { return space.inputY(y); };
-        auto pickViewport = [&](int x, int y, bool extend) {
+        auto pickViewport = [&](int x, int y) {
             if (editingPoints()) {
                 const auto world = scene.worldPoses(frame);
                 const auto camera = previewCamera(scene, frame, nav, float(view.width) / view.height);
@@ -4371,26 +4447,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 const auto clip = compose(camera.projection, compose(camera.view, world[selected]));
                 const auto point = pickMeshPoint(scene.objects[selected], clip, pixels, space.framebufferX(x), space.framebufferY(y),
                     float(space.pixelWidth)/width, float(space.pixelHeight)/height);
-                if (!extend) meshSelection.clear();
                 if (point && !meshSelection.insert(*point).second) meshSelection.erase(*point);
                 redraw = true;
                 return;
             }
             const int picked = Renderer::readObjectId(space.framebufferX(x), space.framebufferY(y));
-            if (picked < 0 || picked >= static_cast<int>(scene.objects.size())) {
-                selectNode(-1, false, extend);
-            } else {
+            if (picked >= 0 && picked < static_cast<int>(scene.objects.size())) {
                 int next = picked;
-                if (extend || picked != selected || groupSelected) {
-                    for (int parent = scene.objects[next].parent; parent >= 0;
-                         parent = scene.objects[next].parent) {
-                        if (extend && (next == selected || secondaryNode(next) != secondarySelection.end()))
-                            break;
-                        if (!extend && groupSelected && parent == selected) break;
-                        next = parent;
-                    }
-                }
-                selectNode(next, next != picked, extend);
+                while (scene.objects[next].parent >= 0 && next != selected &&
+                       secondaryNode(next) == secondarySelection.end())
+                    next = scene.objects[next].parent;
+                selectNode(next, next != picked, true);
             }
             status.clear();
             redraw = true;
@@ -4398,7 +4465,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         auto pickWithTool = [&](int x, int y) {
             clearStripSelection();
             clearKeyEditTarget();
-            pickViewport(x, y, barInput.extending());
+            pickViewport(x, y);
         };
         auto addFbx = [&](const fs::path& source, int parent) {
             fs::path assets;
@@ -4596,7 +4663,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         n.zoom = zoom;
                         return true;
                     }, true);
-                } else if ((interactive ? !fingers.tapPending() : !viewportSelects()) && (dx || dy)) {
+                } else if ((interactive ? !fingers.tapPending() : !barInput.selecting()) && (dx || dy)) {
                     dragView(true, dx, dy, 0, 0);
                 }
             }
@@ -4718,15 +4785,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
                 if (bodyEditor) {
                     const auto action = bodyEditor->handleInput(event, space);
-                    if (action == BodyEditor::Action::apply) {
+                    if (action == BodyEditor::Action::close) {
+                        bodyEditor.reset();
+                    } else if (action && !bodyEditor->dragging() && !(bodyEditor->draft == bodyEditor->applied)) {
                         try {
                             applyBody(selected, bodyEditor->draft);
-                            bodyEditor.reset();
+                            bodyEditor->applied = bodyEditor->draft;
                         } catch (const std::exception &e) {
+                            bodyEditor->draft = bodyEditor->applied;
                             bodyEditor->error = e.what();
                         }
-                    } else if (action == BodyEditor::Action::cancel)
-                        bodyEditor.reset();
+                    }
                     if (action) {
                         redraw = true;
                         continue;
@@ -4770,11 +4839,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (panel && event.type == SDL_EVENT_KEY_DOWN) {
                     if (panel != Button::window) {
                         if (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT) {
-                            constexpr Button sections[]{Button::project, Button::object, Button::physics, Button::recording};
+                            constexpr Button sections[]{Button::object, Button::physics, Button::recording, Button::project};
                             int index = int(std::find(std::begin(sections), std::end(sections), *panel) - sections);
                             const auto bar = viewportBar(width,height);
                             do {
-                                index = (index + (event.key.key == SDLK_LEFT ? 3 : 1)) % 4;
+                                const bool forward = (event.key.key == SDLK_RIGHT) != leftHanded;
+                                index = (index + (forward ? 1 : 3)) % 4;
                                 const auto bounds = bar.pullUpRow(sections[index],1,1,0);
                                 if (bar.hit(bounds.x,0) == sections[index]) break;
                             } while (sections[index] != *panel);
@@ -4799,11 +4869,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
                 if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !hasToolbar()) {
                     barInput.reset();
-                } else if (event.type == SDL_EVENT_PEN_DOWN || event.type == SDL_EVENT_PEN_UP ||
-                           event.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
-                    const bool selecting = barInput.selecting();
-                    barInput.observePen(event);
-                    redraw |= selecting != barInput.selecting();
                 } else if (!gizmoDrag && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
                            event.type == SDL_EVENT_MOUSE_MOTION || (event.type >= SDL_EVENT_FINGER_DOWN &&
                            event.type <= SDL_EVENT_FINGER_CANCELED))) {
@@ -4831,7 +4896,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             }
                             updateInputGeometry();
                         } else if (*action == Action::command) {
-                            try { toolbarCommand(*bottomBar.hit(x, y)); }
+                            try { toolbarCommand(*bottomBar.hit(x, y), view, bar); }
                             catch (const std::exception& error) { status = error.what(); }
                             updateInputGeometry();
                         } else if (*action == Action::clearSelection) {
@@ -4839,9 +4904,6 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             selectNode(-1, false, false);
                         } else if (*action == Action::focus) {
                             focusSelection();
-                        } else if (*action == Action::pick && y >= bar && y < height && x >= 0 && x < width &&
-                                   !hitControl(x, y, width, height)) {
-                            pickWithTool(x, y);
                         }
                         redraw = true;
                         continue;
@@ -4871,6 +4933,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 catch (const std::exception& e) { status = e.what(); }
                                 break;
                             case SettingControl::snap: toggleSnap(); break;
+                            case SettingControl::handedness: toggleHandedness(); break;
                             case SettingControl::labels: showControlLabels=!showControlLabels; break;
                             case SettingControl::setup: gizmoSetup=true; break;
                             case SettingControl::back: gizmoSetup=false; break;
@@ -4892,7 +4955,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 }
 #endif
                 auto hitGizmo = [&](int x,int y,bool touch) -> std::optional<bitgui::GizmoHandle> {
-                    if ((barInput.holdingMode() && !viewportSelects()) || y<bar || panel || !controlsVisible() || fingers.captured() || toolPress ||
+                    if (y<bar || panel || !controlsVisible() || fingers.captured() || toolPress ||
                         (heldModifiers & (SDL_KMOD_SHIFT|SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))) return {};
                     if (auto shape=selectionGizmo(width,height)) return shape->pick({float(x),float(y)},touch?11.f:6.f);
                     return {};
@@ -4936,17 +4999,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     const ViewportGesture::Point point{finger.x * width, finger.y * height};
                     const int x = static_cast<int>(point.x), y = height - 1 - static_cast<int>(point.y);
                     if (event.type == SDL_EVENT_FINGER_DOWN) {
-                        // The modifier finger belongs to the bar. Commit a chorded pick
-                        // on contact so lifting the modifier first cannot lose the pick.
-                        if (barInput.holdingMode() && viewportSelects() && acceptsFinger(x, y)) pickWithTool(x, y);
-                        else fingers.down(id, point, acceptsFinger(x, y), interactive || viewportSelects());
+                        fingers.down(id, point, acceptsFinger(x, y), interactive || barInput.selecting());
                     } else if (event.type == SDL_EVENT_FINGER_MOTION) {
                         applyFingerMotion(fingers.move(id, point, 8.f, SDL_GetTicks()));
                     } else {
                         if (event.type == SDL_EVENT_FINGER_UP) applyFingerMotion(fingers.flushPair(SDL_GetTicks(), true));
                         const bool captured = fingers.captured();
                         if (fingers.up(id) && event.type == SDL_EVENT_FINGER_UP &&
-                            acceptsFinger(x, y) && (interactive || viewportSelects())) {
+                            acceptsFinger(x, y) && (interactive || barInput.selecting())) {
                             if (interactive) {
                                 if (run && x >= view.x && x < view.x+view.width && y >= view.y && y < view.y+view.height) {
                                     pressRunObject(x,y);
@@ -5020,7 +5080,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     const int x = pixelX(event.motion.x), y = pixelY(event.motion.y);
                     const int dx = x - std::exchange(toolPress->x, x);
                     const int dy = std::exchange(toolPress->y, y) - y;
-                    if (!viewportSelects() && (dx || dy)) {
+                    if (!barInput.selecting() && (dx || dy)) {
                         dragView(true, dx, dy, 0, 0);
                     }
                     continue;
@@ -5050,7 +5110,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (canNavigateViewport() && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                     event.button.button == SDL_BUTTON_LEFT && !toolPress) {
                     const int x = pixelX(event.button.x), y = pixelY(event.button.y);
-                    if (!viewportSelects() && y >= bar && !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                    if (!barInput.selecting() && y >= bar && !(heldModifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                         finishViewGesture();
                         toolPress = ToolPress{event.button.which, x, y};
                         continue;
@@ -5181,9 +5241,21 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             chooseImage();
                         } catch (const std::exception& error) { status=error.what(); redraw=true; }
                     } else if (event.user.code == sceneDialog) {
+                        if (path.empty()) break;
                         if (isFbxFile(path)) {
                             addFbx(path, selected);
-                        } else switchDocument({std::move(path)});
+                        } else {
+#ifdef __ANDROID__
+                            try {
+                                auto candidate=std::make_unique<Renderer>(Scene::load(path));
+                                loadAssignments(*candidate,assignmentsPath(path,candidate->scene.language),true);
+                                switchDocument({path});
+                                if (!running && nextScene.path==path) replacement=std::move(candidate);
+                            } catch (const std::exception& e) { status=e.what(); redraw=true; }
+#else
+                            switchDocument({std::move(path)});
+#endif
+                        }
                     } else if (event.user.code == shaderDialog) {
                         assign(path);
                     }
@@ -5496,7 +5568,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             visualKeys = true;
                             objectKeys = false;
                             viewKeys.clear();
-                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, L control labels, P postprocessing";
+                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, L control labels, H handedness, P postprocessing";
                             redraw = true;
                         }
                         break;
@@ -5506,6 +5578,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         visualKeys = false;
                         status.clear();
                         redraw = true;
+                        if (key == SDLK_H && !shortcutMods) { toggleHandedness(); break; }
                         if (key == SDLK_L && !shortcutMods) { showControlLabels=!showControlLabels; break; }
                         if (key == SDLK_G && !shortcutMods) {
                             timelineVisible=gizmoSetup=true;
@@ -5929,10 +6002,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             if (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
                                 seek(0);
                             } else if (!(event.key.mod & SDL_KMOD_ALT)) {
-                                status = navigate([&](Navigation& n) {
-                                    return frameSceneExtents(scene, frame, n, view.width, view.height, bar);
-                                }) ? "" : "No geometry to frame";
-                                redraw = true;
+                                zoomExtents(view, bar);
                             }
                         }
                         break;
@@ -6299,7 +6369,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     } else if (x >= view.x && x < view.x + view.width &&
                                y >= view.y && y < view.y + view.height) {
                         if (beginViewportDrag(event.button.button)) break;
-                        pickViewport(x, y, extend || barInput.extending());
+                        if (barInput.selecting()) pickViewport(x, y);
                     }
                     break;
                 }
@@ -6714,9 +6784,10 @@ DocumentRequest waitForScene(SDL_Window* window) {
         SDL_GL_SwapWindow(window);
 #endif
         if (event.type == SDL_EVENT_USER && event.user.code == sceneDialog) {
+            if (!event.user.data1) continue;
             auto path = fs::u8path(static_cast<char*>(event.user.data1));
             SDL_free(event.user.data1);
-            return {path};
+            if (!path.empty()) return {path};
         }
     }
     return {};
@@ -6749,6 +6820,17 @@ void renderFrames(SDL_Window* window, const Renderer& renderer) {
     if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot flush frame stream");
 }
 }
+
+#ifdef __ANDROID__
+void androidDocumentResult(AndroidPicker mode,std::string path) {
+    if (path.empty() && mode!=AndroidPicker::save) return;
+    int event=sceneDialog;
+    if (mode==AndroidPicker::save) event=saveAsDialog;
+    else if (mode==AndroidPicker::image) event=imageDialog;
+    else if (mode==AndroidPicker::shader) event=shaderDialog;
+    postDialogResult(event,path.empty() ? nullptr : SDL_strdup(path.c_str()));
+}
+#endif
 
 int main(int argc, char** argv) {
 #ifdef _WIN32

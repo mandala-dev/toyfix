@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "interactive_ragdoll.hpp"
 #include "auto_ragdoll.hpp"
 #include "interactive_physics.hpp"
@@ -160,9 +161,9 @@ InteractiveRagdoll::~InteractiveRagdoll() = default;
 
 std::unique_ptr<InteractiveRagdoll> InteractiveRagdoll::load(
     const Scene& scene, const fs::path& path, const std::map<std::string, PhysicsCollider>& colliders, btDiscreteDynamicsWorld* world, bool record) {
-    if (!fs::exists(path)) return {};
+    if (!projectExists(path)) return {};
     if (!world) throw std::runtime_error("Ragdoll scenes require Bullet3 colliders");
-    std::ifstream input(path);
+    ProjectInput input(path);
     input.imbue(std::locale::classic());
     auto fail = [&] { throw std::runtime_error("Invalid ragdoll binding: " + path.filename().u8string()); };
     std::string magic, name;

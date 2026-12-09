@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "skin.hpp"
 #include "record_set.hpp"
 #include "interactive_scene.hpp"
@@ -24,7 +25,7 @@ RecordCandidates recordCandidates(const Scene& scene, const fs::path& path, cons
         result.ragdoll=generated->bindingName();result.reasons.emplace(result.ragdoll,"skeletal fall");return result;
     }
     auto ragdollPath=path;
-    std::ifstream rig(ragdollPath += ".ragdoll");
+    ProjectInput rig(ragdollPath += ".ragdoll");
     if (scene.language==ProjectLanguage::legacy && rig) {
         std::string magic; int version;
         if (!(rig >> magic >> version >> std::quoted(result.ragdoll)) || magic!="RAGDOLL" || version!=1)
@@ -56,8 +57,8 @@ void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, c
     std::map<size_t, fs::path> looks;
     if (original.parent_path() != staged.parent_path()) InteractiveSpec::load(original, &looks);
     size_t lineNumber = 0;
-    std::ifstream in(original,std::ios::binary);
-    if (!in && fs::exists(original)) throw std::runtime_error("Cannot read Interactive YAML");
+    ProjectInput in(original,std::ios::binary);
+    if (!in && projectExists(original)) throw std::runtime_error("Cannot read Interactive YAML");
     std::ofstream out(staged,std::ios::binary);
     bool skipping=false;
     std::string text, line;

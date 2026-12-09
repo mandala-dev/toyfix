@@ -1,4 +1,5 @@
 #pragma once
+#include "project_input.hpp"
 
 #include "gl_shaders.hpp"
 #include "scene.hpp"
@@ -15,7 +16,7 @@ struct Texture {
 };
 
 inline void uploadImage(Texture& result, const fs::path& path, bool flip, bool meshOrientation) {
-    std::ifstream in(path, std::ios::binary);
+    ProjectInput in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open image: " + path.u8string());
     std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), {});
     if (bytes.size() > static_cast<size_t>(std::numeric_limits<int>::max()))

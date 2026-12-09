@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "material_files.hpp"
 #include "scene.hpp"
 #include "skin.hpp"
@@ -113,7 +114,7 @@ void Scene::collectImages(ImageCatalog& catalog,const Object& object) {
 }
 
 Scene Scene::load(const fs::path& path) {
-    std::ifstream in(path);
+    ProjectInput in(path);
     if (!in) throw std::runtime_error("Cannot open " + path.u8string());
     std::string magic;
     int version, objectCount;

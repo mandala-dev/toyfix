@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "project_language.hpp"
 #include "../third_party/fkYAML/node.hpp"
 #include "embed/eval.h"
@@ -23,7 +24,7 @@ fs::path projectFile(fs::path scene, const std::string &kind, ProjectLanguage la
 }
 
 std::string readTextFile(const fs::path &path) {
-    std::ifstream in(path, std::ios::binary);
+    ProjectInput in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("Cannot open " + path.u8string());
     return {std::istreambuf_iterator<char>(in), {}};

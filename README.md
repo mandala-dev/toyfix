@@ -54,15 +54,16 @@ outside the default discovery paths, pass `-DCMAKE_PREFIX_PATH=/path/to/install`
 
 The initial phone build targets 64-bit ARM, Android 8.0 (API 26) or newer,
 and OpenGL ES 3.0. It opens the bundled chair scene in landscape and keeps
-the editable project in app-private storage. The editor retains its desktop
+the bundled project in app-private storage. Use **Project → Open** for a standalone
+.toyfix document in Downloads. For a scene with sidecars or textures, use
+**Project → Open project folder** and select its containing folder. **Save**
+writes changes to the opened document. **Save As** lets you choose a project
+folder and filename. The editor retains its desktop
 keyboard shortcuts. Select is the default on every device. Click or tap a mesh to pick it.
-The overlapping squares toggle multi-selection, just like holding Shift while picking.
-Double-tap or double-click the mode button beside Power to switch to Orbit or back to Select.
-In Select, hold the mode button with a finger and drag the stylus across the viewport to orbit. Lift and reposition the pen for another stroke while holding the button. Release the button to return to Select. On tablets that cancel the finger contact when the pen touches down, the current stroke stays in Orbit until pen-up. Hold the button again for another stroke. In Orbit, hold the mode button and tap a mesh with a second finger or stylus for a temporary pick.
-With one pointer, drag from the mode button onto the mesh and release. Tap the focus brackets in either mode to frame the
-selection, just like **F**. Double-tap or double-click Focus to deselect everything. Tap the gamepad at the far right to enter Interactive
+Tap the mode button beside Power once to switch between Pick and Orbit. Tap the focus brackets in either mode to frame the
+selection, just like **F**. Double-tap or double-click Focus to deselect everything. Zoom Extents beside Focus fits the whole scene and keeps the selection (Home). Tap the gamepad at the end of the toolbar to enter Interactive
 mode (**F5**). Tap the lit gamepad to return to the editor (**Esc**). **Alt+1** chooses Select and **Alt+2** chooses Orbit. **Alt+arrows**
-rotate in Orbit. In either mode, slide two fingers to pan and pinch to zoom. Hover a mouse or pen over a control for its tooltip. On touch, open **Window > Show control labels** for toolbar captions. **F9**, then **L**, toggles the same setting. The Menu key opens Project. Left and Right switch toolbar menus, Up and Down choose a row, and Enter runs it.
+rotate in Orbit. In either mode, slide two fingers to pan and pinch to zoom. Hover a mouse or pen over a control for its tooltip. On touch, open **Window > Show control labels** for toolbar captions. **F9**, then **L**, toggles the same setting. Project, Save and Window sit beside the gamepad. Choose **Window > Left-handed toolbar** (or **F9**, then **H**) to put the gamepad on the left. ToyFix remembers this preference across projects and restarts. The Menu key opens Project. Left and Right switch toolbar menus, Up and Down choose a row, and Enter runs it.
 
 Use Move, Rotate or Scale to start a transform. Pick an optional axis, drag in the viewport, then tap the checkmark to apply or the cross to cancel. Undo and Redo sit beside the transform tools. On narrower windows, look under Transform or the three-dot menu. The menu also opens Add, the scene navigator, Object/Vertex mode, project files and recording. Key appears while editing a pose clip. In Interactive, the bar offers Pause/Resume and single-step for runs that support pausing, plus Restart. A recording has Keep and Discard buttons.
 
@@ -180,16 +181,15 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   mesh's named material. Press **O**, then **P**, to restore Phong. Legacy per-mesh assignments use the
   `scene.toyfix.shaders` sidecar.
 - **Ctrl+N** (**Cmd+N** on macOS) opens the new-scene HUD after the usual unsaved-changes prompt. Choose with the mouse or Up/Down and Enter. Esc keeps the current scene. Ctrl+S names the new project.
-- Tap the upper-right floppy to save unsaved edits. A successful save hides the button. Press **Ctrl+S**
+- Tap the floppy beside the Project menu to save edits. The icon dims after saving. Press **Ctrl+S**
   (or **Cmd+S**) or use the MCP command `save_scene` to save them. Use **Ctrl+Shift+S** (**Cmd+Shift+S** on macOS) for Save As. Subsequent saves go to the chosen file. The scene
   file also remembers the viewport, playhead, and active node. Playback starts
   paused when you reopen it. Moving or resizing the window marks the project
   dirty and stays outside undo history. Window bounds and snapping are stored
   in the scene file. Discard leaves the saved files untouched.
 - Clicking a mesh in a hierarchy selects its outermost group and outlines the
-  group in red. Click within that group again to select the next subgroup or
-  the individual mesh, which is outlined in cyan. **Shift+click** adds a node
-  or makes an already selected node active. **Shift+click** the active node to
+  group in red. Use the navigator to pick individual children. Clicking adds a node
+  or makes an already selected node active. Click the active node to
   remove it. When several nodes are selected, all outlines are cyan and only
   the active node glows. Red indicates a group selected on its own.
 - Press **F** to center the view and set the orbit and zoom pivot at the selected node's world-space origin. With
@@ -241,8 +241,8 @@ Press **O**, then **S**, to toggle smooth or flat shading on a selected mesh.
 
 ### Vertex editing
 
-Select a mesh and press **Tab**. Skinned meshes open in their bind pose. Return to Object mode to see the animation deform the edited shape. Click a vertex, **Shift+click** to add or
-remove vertices, or press **A** to select all. Use **M** and **S** with numeric
+Select a mesh and press **Tab**. Skinned meshes open in their bind pose. Return to Object mode to see the animation deform the edited shape. Click or tap vertices to add or
+remove them, or press **A** to select all. Use **M** and **S** with numeric
 entry or a left drag. In the upper-right HUD, tap Snap to toggle it or drag the AA slider to a supported sample count. **F9**, then **A**, chooses the MSAA level for preview and export
 (default 4×, saved in the scene file). **F9**, then **S**, toggles vertex snapping against
 other scene geometry. Press **Tab** again to return to object mode. Saved
@@ -259,7 +259,7 @@ Select a skinned character and choose **Physics > Auto Ragdoll > Test drop** (**
 
 Choose **Physics > Release cue** (**O**, **L**) with one target selected to release it at the playhead. For a contact release, select a collider and the target in either order, then choose the sentence naming the object to release. This works for a kept ragdoll or an ordinary root-level rigid mesh in Bullet3. Use **F5** to test, and **Space** to advance the movie for a later frame cue. To clear a cue, select its target and open Release cue again.
 
-Drag the orange handles or select a value for exact entry with the keyboard or on-screen keypad. **Up/Down** and **Enter** navigate the inspector. **Back** or **Esc** returns one level. **Apply** is one undoable edit, and **Save** writes it to the project. **Cancel** discards the draft. Use the gamepad button or **F5** to test. Click the crate to push it, or select it before entering Interactive mode and press **Enter**. In a recording, **Enter** keeps the take.
+Drag the orange handles or select a value for exact entry with the keyboard or on-screen keypad. **Up/Down** and **Enter** navigate the inspector. **Back** or **Esc** returns one level. Each choice, confirmed number, or completed drag takes effect immediately and can be undone. Tap **×** or press **X** to close the inspector from any level. **Save** writes the edits to the project. Use the gamepad button or **F5** to test. Click the crate to push it, or select it before entering Interactive mode and press **Enter**. In a recording, **Enter** keeps the take.
 
 ### Keyframe animation
 

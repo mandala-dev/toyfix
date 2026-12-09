@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "shader_source.hpp"
 
 #include <algorithm>
@@ -62,7 +63,7 @@ ShaderChannel parseChannel(const fs::path& shader, std::string value) {
 }
 
 ShaderPasses loadShader(const fs::path& path) {
-    std::ifstream in(path);
+    ProjectInput in(path);
     if (!in) throw std::runtime_error("Cannot open " + path.u8string());
     ShaderPasses passes;
     std::array<std::ostringstream, 5> code;

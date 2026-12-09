@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "project_script.hpp"
 #include "interactive_runtime.hpp"
 #ifdef _WIN32
@@ -36,7 +37,7 @@ float real(const std::string &input) {
 ProjectScript::ProjectScript(const Scene &scene, const fs::path &path) : scene(scene) {
     spec.physicsEngine = PhysicsEngine::bullet3;
     auto file = projectFile(path, "inter", scene.language);
-    auto source = fs::exists(file) ? readTextFile(file) : std::string{};
+    auto source = projectExists(file) ? readTextFile(file) : std::string{};
     if (scene.language == ProjectLanguage::scheme) {
 #ifdef _WIN32
         // The Windows CRT tmpfile uses the drive root, which a desktop user may not own.

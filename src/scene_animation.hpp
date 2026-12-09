@@ -1,4 +1,5 @@
 #pragma once
+#include "project_input.hpp"
 
 #include "scene.hpp"
 
@@ -14,7 +15,7 @@
 
 inline void loadAnimation(Scene& scene, fs::path path) {
     path = projectFile(path,"animation",scene.language);
-    if (!fs::exists(path)) return;
+    if (!projectExists(path)) return;
     std::istringstream in(readProjectAnimation(path));
     size_t lineNumber = 0;
     auto fail = [&](const char* reason) {

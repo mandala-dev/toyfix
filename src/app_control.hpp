@@ -43,6 +43,7 @@ inline std::string newWindowId() {
 class AppControl {
 public:
     AppControl() = default;
+    const fs::path& mailbox() const { return directory; }
 
     void start(const fs::path& root, const std::string& id) {
         if (!validWindowId(id)) throw std::runtime_error("Invalid ToyFix window ID");

@@ -15,6 +15,41 @@ import java.nio.file.StandardCopyOption;
 public class ToyFixActivity extends SDLActivity {
     private static native void finishTouchSample();
 
+    ProjectDocuments documents;
+    static native void documentChosen(int selection,String path);
+    @Override protected void onCreate(android.os.Bundle state) {
+        documents = new ProjectDocuments(this);
+        super.onCreate(state);
+    }
+    @Override protected void onActivityResult(int request,int result,android.content.Intent data) {
+        if (!documents.result(request,result,data)) super.onActivityResult(request,result,data);
+    }
+
+    private TabletPairing pairing;
+    private String relayUrl;
+    public boolean hasPairingRelay() {
+        if (relayUrl == null) {
+            try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(getAssets().open("pairing-url")))) {
+                relayUrl = in.readLine();
+            } catch (IOException e) { relayUrl = ""; }
+        }
+        return relayUrl != null && relayUrl.startsWith("https://");
+    }
+    public synchronized void startPairing(String mailbox, String token, String code) {
+        stopPairing();
+        pairing = new TabletPairing(this,relayUrl,mailbox,token,code);
+        pairing.start();
+    }
+    public synchronized void stopPairing() {
+        if (pairing != null) pairing.interrupt();
+        pairing = null;
+    }
+    public synchronized void pairingFailed(TabletPairing source) {
+        if (source != pairing) return;
+        runOnUiThread(new Runnable() { public void run() {
+            android.widget.Toast.makeText(ToyFixActivity.this,"Pairing ended. Disconnect and reconnect to try again.",android.widget.Toast.LENGTH_LONG).show();
+        }});
+    }
     @Override protected SDLSurface createSDLSurface(Context context) {
         return new SDLSurface(context) {
             @Override public boolean onTouch(View view, MotionEvent event) {

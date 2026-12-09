@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scheme_session.h"
+#include "project_input.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -60,9 +61,21 @@ private:
 
     void reloadIfChanged(Clock::time_point now) {
         std::error_code error;
-        const bool exists = std::filesystem::exists(path_, error);
-        const auto stamp = exists && !error ? std::filesystem::last_write_time(path_, error)
-                                            : std::filesystem::file_time_type{};
+        bool exists;
+        std::filesystem::file_time_type stamp{};
+#ifdef __ANDROID__
+        if (isAndroidDocument(path_)) {
+            try {
+                auto modified=androidDocumentModified(path_);
+                exists=modified>=0;
+                stamp=std::filesystem::file_time_type(std::chrono::milliseconds(std::max(0LL,modified)));
+            } catch (const std::exception& e) { diagnostic_=e.what(); return; }
+        } else
+#endif
+        {
+            exists = std::filesystem::exists(path_, error);
+            if (exists && !error) stamp = std::filesystem::last_write_time(path_, error);
+        }
         if (error) {
             diagnostic_ = "Scheme: " + error.message();
             return;
@@ -72,7 +85,7 @@ private:
 
         std::string source;
         if (exists) {
-            std::ifstream input(path_, std::ios::binary);
+            ProjectInput input(path_, std::ios::binary);
             if (!input) {
                 diagnostic_ = "Scheme: could not read script";
                 return;

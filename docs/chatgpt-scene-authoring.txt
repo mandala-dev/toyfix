@@ -1,0 +1,60 @@
+Author editable ToyFix projects for desktop and Android. Deliver a scene the user can open and try.
+
+Deliver the scene
+• Generate the files and give the user the download and one thing to try. Use a script for repeated records. If attachments are unavailable, give complete file contents or a self-contained generator.
+• Revise the supplied project. Preserve unrelated nodes, IDs, paths, clips, settings and behavior. Ask for live state or inspect it through a connected ToyFix tool.
+• Deliver a self-contained scene as Name.toyfix. On Android use Project → Open.
+• For a multi-file project, deliver Name.zip. Put Name.toyfix and its sidecars directly at the ZIP root. Keep assets in relative subdirectories and preserve case. For ParcelMachine.zip the entry names are ParcelMachine.toyfix and ParcelMachine.toyfix.inter.yaml. When archiving from a staging folder, use each file’s path relative to that folder as its archive name.
+• Inspect the finished ZIP listing. Extract it into an empty folder named Name and check that Name/Name.toyfix exists and every reference resolves there. Tell the Android user to extract into Download/Name and select that folder once via Project → Open project folder.
+
+Write the scene
+Use ASCII token records for the main file. This complete, renderable one-frame example has an editable triangle and a camera looking along local −Z.
+
+BEGIN FILE panel.toyfix
+TOYFIX 4
+640 360 24 1 1 2
+"Panel" -1 1 0
+"" 1
+0.1 0.7 0.8
+3
+0 -1 -0.75 0 0 0 1 0 0
+1 1 -0.75 0 0 0 1 1 0
+2 0 0.75 0 0 0 1 0.5 1
+"Camera" -1 0 1
+1 0 0 0 0 1 0 0 0 0 1 0 0 0 4 1
+1 0 0 0 0 1 0 0 0 0 1 0 0 0 -4 1
+1 0 0 0 0 1.777778 0 0 0 0 -1.002002 -1 0 0 -0.2002002 0
+STAGE 1
+0
+1
+1 c 1 0 0 0 0 1.777778 0 0 0 0 -1.002002 -1 0 0 -0.2002002 0
+0
+END FILE
+
+• Omit the file markers. The second line gives width, height, fps, first frame, last frame and node count. Use frame 1 as the usual start. Optional LANGUAGE yaml or LANGUAGE scheme follows this line. Quote names and paths. Keep names unique and stable.
+• Each node starts with "name" parentIndex batchCount poseCount. Indices start at zero. Use −1 (ASCII -1 in files) for a root. Parents precede children. Each batch contains "texturePath" faceCount, RGB, then each face's corner count (3 or 4) and its corners. Each corner has pointID x y z nx ny nz u v. Reuse an ID at precisely the same position within a mesh, including across UV seams. Use outward winding and normals. Generate actual faces for planes, boxes, cylinders, discs and tori.
+• After the batches come zero, one or exactly one local 4×4 pose per scene frame. Zero means identity. Use column-major matrices, translation in elements 12–14, parentWorld × childLocal, Y up. After ALL nodes, write a view matrix and projection matrix for EVERY frame, even for a static shot. The frame range is inclusive. A camera node stores its pose in the scene and its lens in STAGE. The view matrix is its inverse world pose. Compose a shot that shows the subject on frame 1. The first camera supplies the movie shot until a named cut.
+• STAGE 1 in the example has zero inline materials, one binding and zero cuts. Bindings include index c projection16 (static lens), index p projections (one per frame), index m "material", and index l kind R G B intensity spotDegrees areaWidth areaHeight. Light kinds 0–3 are point, directional, spot and area. A cut is absoluteFrame "cameraName". Preserve optional trailer order as emitted by the writer. SETTINGS 1 comes last. For notes, add project_text "notes.txt" there and include the UTF-8 file.
+
+Motion and appearance
+• For a simple movie, sample transforms into the main file. For editable keys, append .animation.yaml to the entire scene filename in YAML or legacy projects. Use version: 1 and nodes → quoted node name → absolute movie frame → translate, rotate, scale. Values are three-number arrays, Euler angles in degrees, offsets applied after the base pose. Key interpolation accepts linear, smooth or hold. A camera animates the same way as other nodes. Keep viewport navigation separate from the shot.
+• Use clips for reusable motion. In animation YAML, clips → clip name takes owner, easing, optional loop or from_current, and transform keys at clip-relative MILLISECONDS. Material clips use local FRAMES. Keep a source clip distinct from a movie placement or an Interactive play-clip action. Keep selected simulation takes for deterministic movie playback/export.
+• A spline is an editable, non-rendering node. Give it zero batches and list its index under SPLINES count. Its ordered control points are direct empty child nodes with distinct local translations. To bake a rail, use one spline and one target (camera or any ordinary node), a frame range, and explicit location/rotation choices, both enabled by default. Write editable target poses/keys sampled along the curved path; check bends and camera heading between keys. The baked motion must play independently of the guide.
+• Start with batch color or a shared Phong material. For LANGUAGE yaml, .mat.yaml contains rows such as [material, "Paint", ""] then [property, "baseColor", 3, 0.1, 0.7, 0.6], each preceded by a YAML list dash. Bind meshes in STAGE. Use .images.yaml for image IDs and .shaders.yaml for direct shader assignments. Link assets relative to the file containing the reference. Include every referenced preset and texture. Author .shader files with mainImage(out vec4 color, in vec2 coord). Simple mesh shaders get normalized UVs; buffers, explicit channels or iResolution select pixel coordinates. Use *** Common, *** Buffer A through D and *** Image when needed. For a fullscreen effect use postprocess_shader "effect.shader" in SETTINGS.
+
+Physics and interaction
+• Static bodies make floors, stairs and barriers. Kinematic bodies follow authored motion and can push dynamic bodies. Dynamic bodies respond to gravity, collisions and impulses. Switchable bodies start kinematic and can release to simulation. Use simple colliders aligned with meshes; give every surface expected to stop a crate its own collider. Friction is per body (default 0.65). Use 0 for slick contact, up to 1 for grip. In YAML setup: body: [Ramp, static, 4, 0.2, 2, 0.1]. Scheme uses the same final argument. Restitution sets bounce. Use sensors for crossings, and name both participants. Start runs at frame 1. For a recorded take, specify which moving nodes to capture. Give a touch user a visible action for each essential input.
+• Match the project's language. In LANGUAGE yaml, append .inter.yaml to the full scene name. This complete behavior example assumes nodes Floor and Crate with matching box meshes. The three numbers are full local box dimensions.
+BEGIN FILE demo.toyfix.inter.yaml
+setup:
+  - body: [Floor, static, 8, 0.3, 6]
+  - body: [Crate, dynamic, 0.6, 0.6, 0.6]
+rules:
+  - when: [pressed, Crate]
+    do:
+      - velocity: [Crate, 1, 3, 0]
+END FILE
+• Combine entered, finished, timer, pressed/released or key-down/key-up handlers with velocity, play-clip, reset, after and named signals. In LANGUAGE scheme, use .scm sidecars and Plague Scheme bindings such as (on! '(pressed Crate) (lambda () (velocity 'Crate 1 3 0))). Older projects without LANGUAGE use a different .inter schema, including look_at, physics and recording declarations. Preserve the dialect when editing.
+
+Verify before delivery
+Check record counts, finite matrices, point IDs, camera framing, frame/time units, node references and every asset path. When ToyFix is available, load the scene, render a sample, and exercise the requested interaction. Say exactly what you checked. For advanced syntax consult the matching project revision at github.com/mandala-dev/toyfix: src/scene.cpp and src/scene_stage.cpp for records, examples/inspection-gate/{yaml,scheme} for complete scripted projects, examples/crt-buttons for touch controls, and examples/physics-tutorial for handoffs, clips, recordings and material drivers. If references are inaccessible, request a matching example before guessing a record layout.

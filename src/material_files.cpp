@@ -1,3 +1,4 @@
+#include "project_input.hpp"
 #include "material_files.hpp"
 #include "project_language.hpp"
 
@@ -79,7 +80,7 @@ void readFile(const fs::path& file, Materials* project, Material* current) {
 
 ImageCatalog loadProjectImages(const fs::path& file) {
     ImageCatalog images;
-    if (!fs::exists(file)) return images;
+    if (!projectExists(file)) return images;
     std::istringstream in(readProjectRecords(file,"TOYFIX_IMAGES 1"));
     std::string line;
     std::getline(in,line);
@@ -112,7 +113,7 @@ void writeProjectImages(const ImageCatalog& images, const fs::path& file) {
 }
 
 void loadProjectMaterials(Materials& materials, const fs::path& file) {
-    if (!fs::exists(file)) return;
+    if (!projectExists(file)) return;
     Materials entries;
     readFile(file, &entries, nullptr);
     for (auto& [name, entry] : entries) materials.insert_or_assign(name, std::move(entry));
