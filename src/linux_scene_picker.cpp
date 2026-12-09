@@ -44,8 +44,8 @@ bitgui::TreeModel LinuxScenePicker::model() const {
     return {rows.size(), [this](size_t i) { return bitgui::TreeItem{rows[i].label, -1, U' '}; }};
 }
 
-LinuxScenePicker::LinuxScenePicker(SDL_Window *window, fs::path project, bool allowFbx)
-    : window(window), project(std::move(project)), allowFbx(allowFbx) {
+LinuxScenePicker::LinuxScenePicker(SDL_Window *window, fs::path project, std::vector<std::string> extensions, fs::path saveName)
+    : window(window), project(std::move(project)), suggested(std::move(saveName)), extensions(std::move(extensions)) {
     list(this->project, false);
 }
 
@@ -80,6 +80,8 @@ void LinuxScenePicker::list(fs::path directory, bool volumes) {
             next.insert(next.end(), group->begin(), group->end());
         }
         folder = directory;
+        if (!suggested.empty())
+            next.insert(next.begin(), {std::string(suggested.extension()==".mp4" ? "Export " : "Save ") + suggested.string() + " here", folder / suggested, Action::save});
     }
     rows = std::move(next);
     tree.refresh(model(), 0);
@@ -88,14 +90,16 @@ void LinuxScenePicker::list(fs::path directory, bool volumes) {
 
 bool LinuxScenePicker::accepts(const fs::path &path) const {
     auto ext = path.extension().string();
-    return !SDL_strcasecmp(ext.c_str(), ".toyfix") || (allowFbx && !SDL_strcasecmp(ext.c_str(), ".fbx"));
+    return std::any_of(extensions.begin(), extensions.end(), [&](const auto& supported) {
+        return SDL_strcasecmp(ext.c_str(), supported.c_str()) == 0;
+    });
 }
 
 void LinuxScenePicker::draw(bitgui::Canvas &canvas, int w, int h) {
     auto prompt = editing ? "Path: " + text.substr(0, caret) + "|" + text.substr(caret) : message;
     tree.draw(
         canvas, w, h, model(), [](int) { return false; }, {.2f, .8f, .9f}, prompt,
-        editing ? "Enter open   Esc cancel path"
+        editing && !suggested.empty() ? "Enter confirm   Esc cancel path" : editing ? "Enter open   Esc cancel path"
                 : "Enter or double-click open   Ctrl+L enter path   Esc cancel",
         "Empty", false, bitgui::TreeAnchor::top);
 }
@@ -118,7 +122,7 @@ std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
         } else if (tree.pick(x, y)) {
             editing = false;
             SDL_StopTextInput(window);
-            activate = e.button.clicks >= 2;
+            activate = rows.at(tree.current()).action == Action::save || e.button.clicks >= 2;
         }
     }
     if (editing && e.type == SDL_EVENT_TEXT_INPUT) {
@@ -166,10 +170,23 @@ std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
         auto path = editing ? folder / fs::u8path(text) : row.path;
         if (volumes || fs::is_directory(path))
             list(path, volumes);
-        else if (accepts(path) && fs::is_regular_file(path))
+        else if (!suggested.empty()) {
+            if (path.extension().empty()) path += suggested.extension();
+            if (!accepts(path) || !fs::is_directory(path.parent_path()))
+                throw std::runtime_error("Choose a " + suggested.extension().string() + " filename in an existing folder");
+            if (fs::exists(path)) {
+                const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Cancel"},
+                                                            {0,1,"Replace"}};
+                const auto message = "Replace " + path.filename().string() + "?";
+                SDL_MessageBoxData dialog{SDL_MESSAGEBOX_WARNING,window,"Replace file",message.c_str(),2,buttons,nullptr};
+                int answer = 0;
+                if (!SDL_ShowMessageBox(&dialog,&answer) || answer != 1) return std::nullopt;
+            }
+            return path;
+        } else if (accepts(path) && fs::is_regular_file(path))
             return path;
         else
-            throw std::runtime_error("Choose a supported scene file");
+            throw std::runtime_error("Choose a supported file");
     } catch (const std::exception &ex) {
         message = ex.what();
     }

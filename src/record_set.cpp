@@ -17,7 +17,7 @@ RecordCandidates recordCandidates(const Scene& scene, const fs::path& path, cons
                                   std::optional<PhysicsEngine> engine) {
     RecordCandidates result;
     auto generated=std::find_if(scene.objects.begin(),scene.objects.end(),[](const auto& o){return o.skin && o.skin->autoRagdoll;});
-    if (engine.value_or(generated!=scene.objects.end() && spec.physics.empty()?PhysicsEngine::bullet3:spec.physicsEngine)!=PhysicsEngine::bullet3) {
+    if (spec.effectiveEngine(engine, generated != scene.objects.end())!=PhysicsEngine::bullet3) {
         result.hint="Take recording requires Bullet3";
         return result;
     }

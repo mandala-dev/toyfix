@@ -18,7 +18,7 @@ import java.io.*;
 import java.util.*;
 
 final class ProjectDocuments {
-    static final int OPEN = 9410, FOLDER = 9411, SAVE = 9412;
+    static final int OPEN = 9410, FOLDER = 9411, SAVE = 9412, VIDEO = 9413;
     private static final String[] INFO = {Document.COLUMN_DISPLAY_NAME, Document.COLUMN_DOCUMENT_ID,
                                           Document.COLUMN_MIME_TYPE};
     private final ToyFixActivity activity;
@@ -28,7 +28,7 @@ final class ProjectDocuments {
     private final SharedPreferences locations;
     // Matches AndroidPicker in project_input.hpp.
     private static final int SCENE = 0, SCENE_OR_FBX = 1, PROJECT_FOLDER = 2, SAVE_PROJECT = 3, SHADER = 4,
-                             IMAGE = 5, FBX = 6;
+                             IMAGE = 5, FBX = 6, EXPORT_VIDEO = 7, POSTPROCESS = 8;
     private int selection;
     private String suggested;
     private static final class Access {
@@ -46,6 +46,19 @@ final class ProjectDocuments {
         root = new File(a.getCacheDir(), "project-documents");
         locations = a.getSharedPreferences("project-locations", Activity.MODE_PRIVATE);
     }
+    void showHelp() {
+        activity.runOnUiThread(() -> {
+            android.webkit.WebView guide = new android.webkit.WebView(activity);
+            guide.getSettings().setAllowFileAccess(false); // Packaged android_asset URLs remain accessible.
+            guide.setWebViewClient(new android.webkit.WebViewClient());
+            guide.loadUrl("file:///android_asset/toyfix/docs/index.html");
+            AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("ToyFix help").setView(guide).setPositiveButton("Close", null).create();
+            dialog.setOnDismissListener(ignored -> guide.destroy());
+            dialog.show();
+        });
+    }
+
     String rootPath() { return root.getAbsolutePath(); }
 
     void pick(final int mode, final String suggestion) {
@@ -53,11 +66,13 @@ final class ProjectDocuments {
             public void run() {
                 selection = mode;
                 suggested = suggestion;
-                final int request = mode == SAVE_PROJECT ? SAVE : mode == PROJECT_FOLDER ? FOLDER : OPEN;
-                Intent i = new Intent(request == OPEN ? Intent.ACTION_OPEN_DOCUMENT
+                final int request = mode == EXPORT_VIDEO ? VIDEO : mode == SAVE_PROJECT ? SAVE : mode == PROJECT_FOLDER ? FOLDER : OPEN;
+                Intent i = new Intent(request == VIDEO ? Intent.ACTION_CREATE_DOCUMENT : request == OPEN ? Intent.ACTION_OPEN_DOCUMENT
                                                       : Intent.ACTION_OPEN_DOCUMENT_TREE);
                 if (request == OPEN)
                     i.addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                if (request == VIDEO)
+                    i.addCategory(Intent.CATEGORY_OPENABLE).setType("video/mp4").putExtra(Intent.EXTRA_TITLE, suggestion);
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                 try {
                     activity.startActivityForResult(i, request);
@@ -108,7 +123,7 @@ final class ProjectDocuments {
     }
     private Uri treeDoc(Uri tree, String id) { return DocumentsContract.buildDocumentUriUsingTree(tree, id); }
     boolean result(final int request, int result, Intent data) {
-        if (request < OPEN || request > SAVE)
+        if (request < OPEN || request > VIDEO)
             return false;
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) {
             ToyFixActivity.documentChosen(selection, null);
@@ -118,20 +133,23 @@ final class ProjectDocuments {
         try {
             int flags = data.getFlags() &
                         (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            if ((data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+            if (request != VIDEO && (data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
                 try {
                     resolver.takePersistableUriPermission(uri, flags);
                 } catch (SecurityException ignored) {
                     // The current selection still holds a temporary grant.
                 }
             }
-            if (request == OPEN) {
+            if (request == VIDEO) {
+                chosen(null, uri, displayName(uri));
+            } else if (request == OPEN) {
                 String name = displayName(uri), lower = name.toLowerCase(Locale.ROOT);
                 boolean accepted;
                 switch (selection) {
                 case FBX:
                     accepted = lower.endsWith(".fbx");
                     break;
+                case POSTPROCESS:
                 case SHADER:
                     accepted = lower.endsWith(".shader");
                     break;

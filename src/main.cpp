@@ -106,9 +106,9 @@ void showErrorBox(SDL_Window* window, const char* title, const char* message) {
     SDL_ShowMessageBox(&box, nullptr);
 }
 
-constexpr int scenePickerFallback = 6;
+constexpr int scenePickerFallback = 6, shaderPickerFallback = 7, imagePickerFallback = 8;
 constexpr int sceneDialog = 1;
-constexpr int shaderDialog = 2;
+constexpr int shaderDialog = 2, postprocessDialog = 13, postprocessFallback = 14;
 constexpr int imageDialog = 5;
 constexpr int videoDialog = 3;
 
@@ -132,6 +132,9 @@ void SDLCALL dialogResult(void* userdata, const char* const* files, int) {
         SDL_Log("File dialog failed: %s", SDL_GetError());
 #if defined(__linux__) && !defined(__ANDROID__)
         if (code == sceneDialog) postDialogResult(scenePickerFallback);
+        else if (code == shaderDialog) postDialogResult(shaderPickerFallback);
+        else if (code == postprocessDialog) postDialogResult(postprocessFallback);
+        else if (code == imageDialog) postDialogResult(imagePickerFallback);
 #endif
         return;
     }
@@ -140,15 +143,19 @@ void SDLCALL dialogResult(void* userdata, const char* const* files, int) {
     }
 }
 
-void chooseFile(SDL_Window* window, bool shader, bool allowImport = true) {
+enum class OpenFile { scene, sceneOrFbx, materialShader, postprocess };
+void chooseFile(SDL_Window* window, OpenFile kind) {
+    const bool postprocess = kind == OpenFile::postprocess;
+    const bool shader = postprocess || kind == OpenFile::materialShader;
+    const bool allowImport = kind == OpenFile::sceneOrFbx;
     static const SDL_DialogFileFilter scenes[] = {
         {"ToyFix scenes and FBX", "toyfix;fbx"}, {"ToyFix scenes", "toyfix"}, {"FBX scenes", "fbx"}
     };
     static const SDL_DialogFileFilter shaders[] = {{"ToyFX fragment shaders", "shader"}};
     // SDL's callback may run on a different thread.
-    static int sceneCode = sceneDialog, shaderCode = shaderDialog;
+    static int sceneCode = sceneDialog, shaderCode = shaderDialog, effectCode = postprocessDialog;
 #ifdef __ANDROID__
-    pickAndroidDocument(shader ? AndroidPicker::shader : allowImport ? AndroidPicker::sceneOrFbx : AndroidPicker::scene);
+    pickAndroidDocument(postprocess ? AndroidPicker::postprocess : shader ? AndroidPicker::shader : allowImport ? AndroidPicker::sceneOrFbx : AndroidPicker::scene);
     return;
 #endif
 #ifdef _WIN32
@@ -157,7 +164,7 @@ void chooseFile(SDL_Window* window, bool shader, bool allowImport = true) {
         return;
     }
 #endif
-    SDL_ShowOpenFileDialog(dialogResult, shader ? &shaderCode : &sceneCode, window,
+    SDL_ShowOpenFileDialog(dialogResult, postprocess ? &effectCode : shader ? &shaderCode : &sceneCode, window,
                            shader ? shaders : scenes + (allowImport ? 0 : 1),
                            !shader && allowImport ? 3 : 1, shader ? nullptr : SDL_GetBasePath(), false);
 }
@@ -243,6 +250,7 @@ class OverlayFonts {
 public:
     std::shared_ptr<bitgui::Canvas> active, system;
 
+    std::string currentName() const { return current.filename().u8string(); }
     bool hasFont() const { return !active->font().glyphs.empty(); }
 
     OverlayFonts() {
@@ -405,6 +413,9 @@ void drawSnapMarker(bitgui::Canvas& canvas, const ProjectedPoint& point) {
 }
 
 bool openHelp() {
+#ifdef __ANDROID__
+    return showAndroidHelp();
+#else
     const char* base = SDL_GetBasePath();
     if (!base) return false;
     const auto file = fs::u8path(base) / "docs" / "index.html";
@@ -425,6 +436,7 @@ bool openHelp() {
         }
     }
     return SDL_OpenURL(url.c_str());
+#endif
 }
 
 int editorSelection(const Scene& scene) {
@@ -499,7 +511,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto sampleLabel = [](int count) { return count ? std::to_string(count) + "x" : std::string("Off"); };
     bool meshEdit = false;
     bool pointEdit = false;
-    MeshSelection meshSelection;
+    VertexEditOverlay vertexOverlay;
     std::optional<Object> dragOriginalMesh;
     bool meshDragChanged = false;
     VertexSnapDrag snapDrag;
@@ -514,6 +526,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     std::optional<bitgui::WorkspaceNavigator> files;
 #if defined(__linux__) && !defined(__ANDROID__)
     std::optional<LinuxScenePicker> scenePicker;
+    int pickerResult = sceneDialog;
 #endif
     bool fileSearch = false;
     auto activeTree = [&] { return files ? files->model() : navigatorModel(scene); };
@@ -565,8 +578,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     char rotationAxis = '\0';
     std::string rotationAngle, rotationNode;
     std::string status;
+    if (!app.postprocessShader.empty()) {
+        try { renderer.setPostprocess(app.postprocessShader); }
+        catch (const std::exception& error) { status = error.what(); }
+    }
     static std::array<float, 3> transformSteps{.1f, 15.0f, .1f};
-    enum class EditTarget { bakeStart, bakeEnd, uv, name, clipName, rangeStart, rangeEnd, poseKey, materialKey, materialValue, cameraCut };
+    enum class EditTarget { dimensions, worldSpeed, transformStep, timelineMove, bakeStart, bakeEnd, uv, name, clipName, rangeStart, rangeEnd, poseKey, materialKey, materialValue, lightValue, cameraCut };
     struct InlineEdit {
         std::string text;
         size_t caret;
@@ -576,14 +593,23 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         bool replaceOnInput = false;
         std::string property;
         int components = 0;
-        bitgui::CalloutRow pickerRow;
+        std::optional<bitgui::NumberPad> pad;
+        std::function<bool(int)> moveTo;
+        bool clipTime = false;
+        int padComponent = 0;
+        bitgui::CalloutRow padBounds, pickerRow, applyRow, cancelRow;
+        std::array<bitgui::CalloutRow,4> componentRows{};
         std::optional<bitgui::ColorPicker> picker;
+        std::string nodeName;
+        bool offersColorPicker() const { return components >= 3 && target != EditTarget::dimensions; }
     };
     std::optional<InlineEdit> inlineEdit;
     std::function<void()> editSelectedKey;
     std::optional<MaterialKeySelection> selectedMaterialKey;
+    std::optional<int> selectedCut;
     auto clearKeyEditTarget = [&] {
-        if (selectedMaterialKey) redraw = true;
+        if (selectedMaterialKey || selectedCut) redraw = true;
+        selectedCut.reset();
         editSelectedKey = {};
         selectedMaterialKey.reset();
     };
@@ -771,7 +797,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto interactionSpec = [&] {
         auto sidecar = path;
         auto spec = projectScript ? projectScript->spec : InteractiveSpec::load(sidecar += ".inter");
-        spec.applyBodyEdits(scene);
+        spec.applySceneEdits(scene);
         return spec;
     };
     auto physicsTarget = [&](const std::string &name) -> int {
@@ -801,6 +827,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         auto effective = current.colliderFor(scene.objects[node]);
         if (effective ? body == *effective : body.body == "none")
             return;
+        if (effective && effective->isSensor() && !body.isSensor()) {
+            for (const auto& [name, rule] : current.rules) {
+                std::istringstream event(rule.when);
+                std::string kind, actor, sensor;
+                if (event >> kind >> actor >> sensor && kind == "entered" && target.matchesSidecarName(sensor))
+                    throw std::runtime_error("Interactive rule " + name + " requires this sensor");
+            }
+        }
         auto before = scene.objects;
         scene.objects[node].physics = body;
         try {
@@ -1089,15 +1123,33 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         else if (transformMenu->choice()=="Cancel") { finishRecordHud(false); return; }
         refreshRecordRows(); redraw=true;
     };
+    auto localPoseKeyIndex = [&] {
+        if (!scene.previewClip || scene.previewClip->node.empty()) return -1;
+        const auto& keys = scene.clips.at(scene.previewClip->clip).keys;
+        for (size_t i = 0; i < keys.size(); ++i)
+            if (frame == int(std::lround(keys[i].frame * scene.fps / 1000))) return int(i);
+        return -1;
+    };
+    auto removeClipPoseKey = [&](int index) {
+        if (index <= 0) return;
+        auto& keys = scene.clips.at(scene.previewClip->clip).keys;
+        auto before = scene.clips;
+        keys.erase(keys.begin()+index);
+        try { scene.validateSequence(); }
+        catch (...) { scene.clips.swap(before); throw; }
+        history.record(scene.objects,-1,{}, {}, {}, {},std::move(before));
+        scene.previewKey.reset();
+        redraw = true;
+    };
     auto retimeClipKey = [&](int index, int at) {
         const auto& placement = stripPlacement(strips.at(editStrip));
         auto& keys = scene.clips.at(placement.clip).keys;
-        if (index <= 0 || index >= static_cast<int>(keys.size())) return;
+        if (index <= 0 || index >= static_cast<int>(keys.size())) return false;
         const int localMs = static_cast<int>(std::lround((at - placement.start) * 1000.0 / scene.fps));
-        if (at == placement.start + static_cast<int>(std::lround(keys[index].frame * scene.fps / 1000))) return;
+        if (at == placement.start + static_cast<int>(std::lround(keys[index].frame * scene.fps / 1000))) return true;
         if (localMs <= keys[index-1].frame || (index+1 < static_cast<int>(keys.size()) && localMs >= keys[index+1].frame)) {
             status = "Keys must remain in order";
-            return;
+            return false;
         }
         auto previous = scene.clips;
         keys[index].frame = localMs;
@@ -1108,8 +1160,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         } catch (const std::exception& error) {
             scene.clips.swap(previous);
             status = error.what();
+            redraw = true;
+            return false;
         }
         redraw = true;
+        return true;
     };
     auto moveStrip = [&](int row, int delta) {
         if (!delta || row < 0 || row >= static_cast<int>(strips.size())) return false;
@@ -1166,6 +1221,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         stripSelection=editStrip=-1;
         redraw=true;
     };
+    auto removeSelectedPlacement = [&] {
+        const auto strip = strips.at(stripSelection);
+        if (strip.source == StripSource::placed) removePlacement(strip.index);
+        else if (strip.source == StripSource::skin) {
+            history.record(scene.objects);
+            scene.objects.at(strip.index).skinPlacement.reset();
+            clearStripSelection();
+        }
+    };
     auto togglePlayback = [&] {
         playing = !playing;
         if (playing) scene.previewKey.reset();
@@ -1186,9 +1250,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     EditorState savedEditor = editorState();
     auto savedBounds = app.bounds;
     int savedSamples = app.msaaSamples;
+    auto savedPhysicsSpeed = app.physicsSpeed;
+    auto savedPostprocess = app.postprocessShader;
     bool savedSnap = vertexSnap;
     auto settingsDirty = [&] {
-        return app.hasWindowChange(savedBounds) || savedSamples != app.msaaSamples || savedSnap != vertexSnap;
+        return app.physicsSpeed != savedPhysicsSpeed || app.hasWindowChange(savedBounds) || savedSamples != app.msaaSamples || savedSnap != vertexSnap || savedPostprocess != app.postprocessShader;
     };
     auto sceneDirty = [&] { return history.dirty() || !(editorState() == savedEditor); };
     auto isDirty = [&] { return sceneDirty() || settingsDirty(); };
@@ -1358,7 +1424,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto leaveMeshEdit = [&] {
         pointEdit = false;
         meshEdit = false;
-        meshSelection.clear();
+        vertexOverlay = {};
         redraw = true;
     };
     auto secondaryNode = [&](int node) {
@@ -1424,6 +1490,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         leaveMeshEdit();
         status.clear();
         redraw = true;
+    };
+    struct CreatedPrimitive {
+        std::string kind;
+        std::array<float,3> size;
+        std::weak_ptr<GlBuffer> geometry;
+        bool flat() const { return kind == "Plane" || kind == "Disc"; }
+    };
+    std::optional<CreatedPrimitive> createdPrimitive;
+    bitgui::CalloutRow dimensionsBadge{};
+    auto addPrimitive = [&](std::string kind, const std::array<float,3>& size) {
+        insertNode(makePrimitive(scene,kind,selected,size));
+        createdPrimitive = CreatedPrimitive{std::move(kind),size,scene.objects[selected].batches.front().gpuVertices};
+    };
+    auto canSizePrimitive = [&] {
+        if (!createdPrimitive || selected < 0 || !secondarySelection.empty() || groupSelected || meshEdit || editStrip >= 0) return false;
+        const auto& batches = scene.objects.at(selected).batches;
+        // A mesh edit replaces its GPU buffer. Never regenerate over hand-edited geometry.
+        return batches.size() == 1 && batches.front().gpuVertices == createdPrimitive->geometry.lock();
     };
     auto addSpline = [&](const std::string& name,Matrix origin,const std::vector<SplinePoint>& points) {
         auto exists=[&](const std::string& n){return std::any_of(scene.objects.begin(),scene.objects.end(),[&](const Object& o){return o.matchesSidecarName(n);});};
@@ -1503,7 +1587,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     auto applyMeshEdit = [&](Object& node, const MeshPoint& offset, char axis = 0, float factor = 1) {
         auto changed = node;
-        if (!editMeshPoints(changed, meshSelection, offset, axis, factor)) return false;
+        if (!editMeshPoints(changed, vertexOverlay.selection, offset, axis, factor)) return false;
         renderer.prepareMesh(changed);
         node.batches.swap(changed.batches);
         return true;
@@ -1747,17 +1831,23 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         status += ", Enter apply, or left-drag";
         redraw = true;
     };
-    auto chooseSceneDestination = [&] {
+    auto chooseSceneDestination = [&](bool forVideoExport = false) {
         if (choosingSceneSave) return;
         static int saveCode = saveAsDialog;
         static const SDL_DialogFileFilter filter[] = {{"ToyFix scene", "toyfix"}};
         const auto suggested = untitled ? fs::current_path() / "Untitled.toyfix" : path;
-        choosingSceneSave = true;
 #ifdef __ANDROID__
         pickAndroidDocument(AndroidPicker::save,suggested.filename());
 #else
+#ifdef __linux__
+        if (forVideoExport) {
+            pickerResult = saveAsDialog;
+            scenePicker.emplace(window,suggested.parent_path(),std::vector<std::string>{".toyfix"},suggested.filename());
+        } else
+#endif
         SDL_ShowSaveFileDialog(saveDialogResult, &saveCode, window, filter, 1, suggested.u8string().c_str());
 #endif
+        choosingSceneSave = true;
     };
     auto updateProjectTitle = [&] {
         SDL_SetWindowTitle(window, ("Toyfix|" + (untitled ? std::string("Untitled") : path.stem().u8string())).c_str());
@@ -1796,6 +1886,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         savedEditor = scene.editor;
         history.markSaved();
         savedSamples = app.msaaSamples;
+        savedPhysicsSpeed = app.physicsSpeed;
+        savedPostprocess = app.postprocessShader;
         savedSnap = vertexSnap;
         savedBounds = app.bounds;
         status = "Saved " + path.filename().u8string();
@@ -1830,7 +1922,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             redraw = true;
             return;
         }
-        if (target != EditTarget::clipName && !SDL_StartTextInput(window)) {
+        if (target != EditTarget::dimensions && target != EditTarget::worldSpeed && target != EditTarget::transformStep && target != EditTarget::timelineMove && target != EditTarget::materialValue && target != EditTarget::lightValue && target != EditTarget::uv && !SDL_StartTextInput(window)) {
             status = SDL_GetError();
             redraw = true;
             return;
@@ -1841,7 +1933,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (target != EditTarget::name) playing = false;
         scrubbing = panning = orbiting = false;
         status = target == EditTarget::name ? "Rename node | Enter confirm, Esc cancel" :
-            "Type an absolute frame | Enter confirm, Esc cancel";
+            target == EditTarget::clipName ? "Name the new clip" : "Type an absolute frame | Enter confirm, Esc cancel";
         redraw = true;
     };
     auto clipSource = [&](const std::string& name, int target) -> ClipPlacement {
@@ -1870,6 +1962,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         history.record(scene.objects,-1,{}, {}, {}, {},scene.clips);
         scene.clips.emplace(name,std::move(clip));
         openSource(source);
+    };
+    auto confirmClipName = [&] {
+        try {
+            createClip(inlineEdit->text, inlineEdit->material);
+            stopInlineEdit();
+        } catch (const std::exception& error) { status = error.what(); redraw = true; }
     };
     auto currentClipChoice = [&]() -> const ClipChoice& {
         return clipChoices.at(pressedClipRow.value_or(transformMenu->choiceIndex()));
@@ -1922,6 +2020,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         scene.syncSequenceMaterials();
         redraw = true;
     };
+    auto removePropertyKey = [&] {
+        auto keys = activeMaterialClip()->keys;
+        auto at = keys.find(frame);
+        if (at == keys.end() || !at->second.erase(activeProperty())) return;
+        if (at->second.empty()) keys.erase(at);
+        changeClipKeys(std::move(keys));
+    };
     auto retimeProperty = [&](int from, int to) {
         if (from == to) return;
         auto keys = activeMaterialClip()->keys;
@@ -1971,14 +2076,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         if (auto clip = activeMaterialClip()) return clip->keys;
         return scene.materials.at(name).keys;
     };
-    auto loadMaterialValue = [&](const std::string& property, const MaterialValue& value) {
+    auto loadComponentValue = [&](const std::string& property, const MaterialValue& value) {
         auto& edit = *inlineEdit;
         edit.property = property;
         edit.components = value.components;
         edit.text = formatMaterialValue(value);
         edit.caret = edit.text.size();
         edit.replaceOnInput = true;
-        status = property + (value.components >= 3 ? " | Tab color picker" : "") + " | Enter confirm, Esc cancel";
+        status = property + (edit.offersColorPicker() ? " | Tab color picker" : "") + " | Enter confirm, Esc cancel";
         if (edit.frame>=0 && !activeMaterialClip() && materialKeysForEdit(edit.material).at(edit.frame).size() > 1)
             status += ", Up/Down choose property";
         redraw = true;
@@ -1989,7 +2094,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         startInlineEdit(EditTarget::materialValue, {}, selection.frame, selection.row, selection.material);
         if (inlineEdit) {
             const auto property = activeMaterialClip() ? activeProperty() : key.begin()->first;
-            loadMaterialValue(property,key.at(property));
+            loadComponentValue(property,key.at(property));
         }
     };
     auto cycleMaterialProperty = [&](bool next) {
@@ -2004,16 +2109,18 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             if (property == key.begin()) property = key.end();
             --property;
         }
-        loadMaterialValue(property->first, property->second);
+        loadComponentValue(property->first, property->second);
     };
-    auto readMaterialValue = [&]() -> std::optional<MaterialValue> {
+    auto readComponentValues = [&](bool reportError = true) -> std::optional<MaterialValue> {
         const auto& edit = *inlineEdit;
-        auto value = scene.materials.at(edit.material).properties.at(edit.property);
+        MaterialValue value;
+        value.components = edit.components;
         auto text = edit.text;
         std::replace(text.begin(), text.end(), ',', ' ');
         std::istringstream input(text);
         input.imbue(std::locale::classic());
         const auto invalid = [&] {
+            if (!reportError) return;
             status = "Enter " + std::to_string(value.components) + " numeric component" +
                 (value.components == 1 ? "" : "s");
             redraw = true;
@@ -2025,15 +2132,55 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         return value;
     };
     auto openColorPicker = [&] {
-        if (auto value = readMaterialValue()) {
+        if (auto value = readComponentValues()) {
             inlineEdit->picker.emplace(bitgui::PickerValue{value->components, value->values}, scene.palette);
             status = "M HSV/RGB | Arrows adjust | Space use swatch, S store, Del clear | Enter apply";
             redraw = true;
         }
     };
-    auto confirmMaterialValue = [&] {
+    auto draftLight = [&](bool reportError) -> std::optional<Light> {
+        const auto& edit = *inlineEdit;
+        if (selected < 0 || !scene.objects.at(selected).light ||
+            scene.objects[selected].name != edit.nodeName) return {};
+        auto light = *scene.objects[selected].light;
+        auto value = readComponentValues(reportError);
+        if (!value) return {};
+        if (edit.picker) value->values = edit.picker->value.values;
+        if (edit.pad) {
+            const auto number = edit.pad->number();
+            if (!number) return {};
+            value->values[edit.padComponent] = *number;
+        }
+        if (edit.components == 3) {
+            std::copy_n(value->values.begin(), 3, light.color.begin());
+            for (float channel : light.color) {
+                if (channel >= 0 && channel <= 1) continue;
+                if (reportError) status = "Light color channels range from 0 to 1";
+                return {};
+            }
+        } else {
+            light.intensity = value->values[0];
+            if (light.intensity < 0) {
+                if (reportError) status = "Light intensity must be zero or greater";
+                return {};
+            }
+        }
+        return light;
+    };
+    auto confirmPropertyValue = [&] {
         auto& edit = *inlineEdit;
-        auto value = edit.picker ? std::optional<MaterialValue>(MaterialValue{edit.picker->value.components, edit.picker->value.values}) : readMaterialValue();
+        if (edit.target == EditTarget::lightValue) {
+            auto light = draftLight(true);
+            if (!light) { redraw = true; return; }
+            auto& current = *scene.objects[selected].light;
+            if (current.color != light->color || current.intensity != light->intensity) {
+                history.record(scene.objects);
+                current = *light;
+            }
+            stopInlineEdit();
+            return;
+        }
+        auto value = edit.picker ? std::optional<MaterialValue>(MaterialValue{edit.picker->value.components, edit.picker->value.values}) : readComponentValues();
         if (!value) return;
         try {
             changeMaterialProperty(edit.material, edit.property, *value, edit.frame<0 ? std::nullopt : std::optional<int>(edit.frame));
@@ -2046,6 +2193,20 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         stopInlineEdit();
         status = "Updated " + property + " | E edit value";
     };
+    auto finishComponentNumber = [&](bitgui::NumberPad::Action action) {
+        auto& edit = *inlineEdit;
+        if (action == bitgui::NumberPad::Action::accept) {
+            auto number = edit.pad->number();
+            if (!number) return;
+            if (auto value = readComponentValues()) {
+                value->values[edit.padComponent] = *number;
+                edit.text = formatMaterialValue(*value);
+                edit.caret = edit.text.size();
+            }
+        }
+        if (action != bitgui::NumberPad::Action::edit) edit.pad.reset();
+        redraw = true;
+    };
     auto setSwatch = [&](size_t slot, std::optional<Swatch> color) {
         if (scene.palette.at(slot)==color) return;
         history.recordPalette(scene);
@@ -2054,7 +2215,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     auto pickerAction = [&](bitgui::ColorPicker::Action action) {
         const auto& picker=*inlineEdit->picker;
-        if (action==bitgui::ColorPicker::Action::apply) confirmMaterialValue();
+        if (action==bitgui::ColorPicker::Action::apply) confirmPropertyValue();
         else if (action==bitgui::ColorPicker::Action::store) {
             auto color=picker.value.values;
             if (picker.value.components==3) color[3]=1;
@@ -2137,7 +2298,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             if (!insert) { status="Press K to key this property"; return; }
             auto value = scene.materials.at(clip.material).sampleForSceneFrame(frame).at(property);
             startInlineEdit(EditTarget::materialValue,{},frame,propertyRow-trackScroll,clip.material);
-            if (inlineEdit) loadMaterialValue(property,value);
+            if (inlineEdit) loadComponentValue(property,value);
             return;
         }
         editMaterialValue({clip.material,frame,propertyRow-trackScroll});
@@ -2161,8 +2322,52 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         scene.objects[node]=std::move(changed);
         redraw=true;
     };
+    auto openDimensions = [&] {
+        if (!canSizePrimitive()) return;
+        const auto& primitive = *createdPrimitive;
+        startInlineEdit(EditTarget::dimensions, {}, -1);
+        if (!inlineEdit) return;
+        const auto& size = primitive.size;
+        MaterialValue dimensions{3,{size[0],size[1],size[2]}};
+        if (primitive.flat()) dimensions = MaterialValue{2,{size[0],size[2]}};
+        loadComponentValue(primitive.flat() ? "Dimensions X, Z" : "Dimensions X, Y, Z",dimensions);
+    };
+    auto applyComponentEdit = [&] {
+        if (inlineEdit->target == EditTarget::dimensions) {
+            if (!canSizePrimitive()) { stopInlineEdit(); return; }
+            const auto value = readComponentValues();
+            if (!value) return;
+            auto& primitive = *createdPrimitive;
+            auto size = primitive.size;
+            size[0] = value->values[0];
+            size[2] = value->values[primitive.flat() ? 1 : 2];
+            if (!primitive.flat()) size[1] = value->values[1];
+            if (size != primitive.size) {
+                try {
+                    auto updated = scene.objects.at(selected);
+                    auto geometry = primitiveGeometry(primitive.kind,size);
+                    updated.batches.front().vertices = std::move(geometry.vertices);
+                    renderer.prepareMesh(updated);
+                    history.record(scene.objects);
+                    scene.objects[selected] = std::move(updated);
+                    primitive.size = size;
+                    primitive.geometry = scene.objects[selected].batches.front().gpuVertices;
+                } catch (const std::exception& e) { status = e.what(); redraw = true; return; }
+            }
+            stopInlineEdit();
+            return;
+        }
+        if (inlineEdit->target == EditTarget::materialValue || inlineEdit->target == EditTarget::lightValue) {
+            confirmPropertyValue();
+        } else if (auto uv = readComponentValues()) {
+            try {
+                setUv(selected, uvCorner, uv->values[0], uv->values[1]);
+                stopInlineEdit();
+            } catch (const std::exception& error) { status = error.what(); }
+        }
+    };
     auto openUvCorners = [&] {
-        if (meshSelection.empty()) { status="Select vertices to edit UVs"; redraw=true; return; }
+        if (vertexOverlay.selection.empty()) { status="Select vertices to edit UVs"; redraw=true; return; }
         uvCorners.clear();
         std::vector<bitgui::NumericHudMenu::Row> rows;
         const auto& batches=scene.objects.at(selected).batches;
@@ -2172,7 +2377,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 ++face;
                 for (int c=0;c<count;++c) {
                     const auto& vertex=batches[b].vertices[offset+c];
-                    if (!meshSelection.count(vertex.point)) continue;
+                    if (!vertexOverlay.selection.count(vertex.point)) continue;
                     uvCorners.emplace_back(b,offset+c);
                     rows.emplace_back("Batch "+std::to_string(b+1)+" face "+std::to_string(face)+" corner "+
                         std::to_string(c+1)+"   "+bitgui::formatHudNumber(vertex.uv[0])+", "+bitgui::formatHudNumber(vertex.uv[1]));
@@ -2214,13 +2419,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 uvCorner=uvCorners.at(row);
                 const auto& vertex=scene.objects.at(selected).batches.at(uvCorner.first).vertices.at(uvCorner.second);
                 startInlineEdit(EditTarget::uv,bitgui::formatHudNumber(vertex.uv[0])+", "+bitgui::formatHudNumber(vertex.uv[1]));
-                status="Click tile to place UV, or type U, V | Enter apply   Esc cancel";
+                if (inlineEdit) {
+                    inlineEdit->components = 2;
+                    inlineEdit->property = "UV";
+                }
+                status="Tap the tile to place this corner, or edit U and V";
                 return;
             }
             if (choiceMenu == ChoiceMenu::baseProperty) {
                 const auto& material=scene.objects.at(selected).material;
                 startInlineEdit(EditTarget::materialValue,{},-1,-1,material);
-                if(inlineEdit) loadMaterialValue(kind,scene.materials.at(material).properties.at(kind));
+                if(inlineEdit) loadComponentValue(kind,scene.materials.at(material).properties.at(kind));
                 return;
             }
             if (choiceMenu == ChoiceMenu::textureSlots) {
@@ -2247,7 +2456,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 return;
             }
             if (std::find(primitiveNames.begin(), primitiveNames.end(), kind) != primitiveNames.end()) {
-                insertNode(makePrimitive(scene, kind, selected, {1, kind == "Torus" ? .3f : 1, 1}));
+                addPrimitive(kind, {1, kind == "Torus" ? .3f : 1, 1});
                 return;
             }
             if (kind == "Import FBX...") {
@@ -2310,6 +2519,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         };
     };
     auto selectCameraCut = [&](int at) {
+        selectedCut = at;
         editSelectedKey = [&, at] { editFrameNumber(EditTarget::cameraCut, at); };
     };
     auto moveMaterialKey = [&](const std::string& name, int from, int to) {
@@ -2383,17 +2593,22 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto confirmFrameEdit = [&] {
         const auto& edit = *inlineEdit;
         int absolute;
+        const int origin = edit.clipTime ? 0 : scene.start;
         const auto parsed = std::from_chars(edit.text.data(), edit.text.data() + edit.text.size(), absolute);
         if (parsed.ec != std::errc{} || parsed.ptr != edit.text.data() + edit.text.size() ||
-            absolute < scene.start || absolute > scene.end) {
-            status = "Enter a frame from " + std::to_string(scene.start) + " to " + std::to_string(scene.end);
+            absolute < origin || absolute > origin+last) {
+            status = "Enter a frame from " + std::to_string(origin) + " to " + std::to_string(origin+last);
             redraw = true;
             return;
         }
-        const int at = absolute - scene.start;
+        const int at = absolute - origin;
         if (at == edit.frame && edit.target!=EditTarget::bakeStart && edit.target!=EditTarget::bakeEnd) { stopInlineEdit(); return; }
 
         switch (edit.target) {
+        case EditTarget::timelineMove:
+            try { if (!edit.moveTo(at)) return; }
+            catch (const std::exception& error) { status=error.what(); redraw=true; return; }
+            break;
         case EditTarget::bakeStart:
         case EditTarget::bakeEnd:
             (edit.target==EditTarget::bakeStart?bakeRange.first:bakeRange.last)=at;
@@ -2439,15 +2654,50 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             moveCameraCut(edit.frame, at);
             break;
         }
+        case EditTarget::dimensions:
+        case EditTarget::worldSpeed:
+        case EditTarget::transformStep:
         case EditTarget::uv:
         case EditTarget::clipName:
         case EditTarget::name:
+        case EditTarget::lightValue:
         case EditTarget::materialValue:
             return;
         }
         stopInlineEdit();
         seek(at);
         status = "Moved to frame " + std::to_string(absolute);
+    };
+    auto numericPadAction = [&](bitgui::NumberPad::Action action) {
+        if (action == bitgui::NumberPad::Action::cancel) stopInlineEdit();
+        else if (action == bitgui::NumberPad::Action::accept) {
+            if (inlineEdit->target == EditTarget::worldSpeed) {
+                const auto speed = inlineEdit->pad->number();
+                if (speed && *speed > 0 && *speed <= 1) {
+                    if (bitgui::formatHudNumber(*speed) != inlineEdit->text) app.physicsSpeed = *speed;
+                    stopInlineEdit();
+                } else status = "Enter a speed greater than 0 and at most 1";
+            } else if (inlineEdit->target == EditTarget::transformStep) {
+                const auto value = inlineEdit->pad->number();
+                if (value && *value > 0) {
+                    transformSteps.at(inlineEdit->row) = *value;
+                    stopInlineEdit();
+                } else status = "Enter a positive transform step";
+            } else {
+                inlineEdit->text = inlineEdit->pad->value();
+                confirmFrameEdit();
+            }
+        }
+        redraw = true;
+    };
+    auto startTimelineMove = [&](int from, bool local, std::function<bool(int)> move) {
+        startInlineEdit(EditTarget::timelineMove, {}, from);
+        if (!inlineEdit) return;
+        auto& edit = *inlineEdit;
+        edit.clipTime = local;
+        edit.moveTo = std::move(move);
+        edit.pad.emplace(float(from+(local ? 0 : scene.start)));
+        status = local ? "Move to clip frame" : "Move to movie frame";
     };
     auto renameSelected = [&](const std::string& name) {
         auto& node = scene.objects[selected];
@@ -2514,6 +2764,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             return false;
         }
         if (workspace) {
+#ifdef __ANDROID__
+            if (isAndroidDocument(path)) {
+                pickAndroidDocument(AndroidPicker::folder);
+                return true;
+            }
+#endif
             redraw = true;
             if (!browseFolder(workspaceRoot, false)) return false;
         } else {
@@ -2781,7 +3037,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto beginEditorTransform = [&](SDL_Keycode key) {
         if (editingPoints() && key != SDLK_M) {
             status = "Use Move to reposition a spline point";
-        } else if (meshEdit && (meshSelection.empty() || key == SDLK_R)) {
+        } else if (meshEdit && (vertexOverlay.selection.empty() || key == SDLK_R)) {
             status = key == SDLK_R ? "Vertex edit supports move and scale" : "Select vertices first";
         } else if (selected >= 0) {
             if (poseMode && !meshEdit) seek(frame);
@@ -2811,6 +3067,31 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         const auto& node = scene.objects[selected];
         return node.spline || pointRoot() >= 0 || (!groupSelected && !node.batches.empty());
     };
+    auto stepVertex = [&](bool next) {
+        const auto points = meshPoints(scene.objects.at(selected));
+        if (points.empty()) { vertexOverlay.cursor.reset(); return; }
+        auto it = points.begin();
+        if (next) {
+            if (vertexOverlay.cursor) it = points.upper_bound(*vertexOverlay.cursor);
+            if (it == points.end()) it = points.begin();
+        } else {
+            it = vertexOverlay.cursor ? points.lower_bound(*vertexOverlay.cursor) : points.end();
+            if (it == points.begin()) it = points.end();
+            --it;
+        }
+        vertexOverlay.cursor = it->first;
+        redraw = true;
+    };
+    auto toggleVertex = [&](unsigned id) {
+        vertexOverlay.cursor = id;
+        if (!vertexOverlay.selection.insert(id).second) vertexOverlay.selection.erase(id);
+        redraw = true;
+    };
+    auto selectAllVertices = [&] {
+        for (const auto& [id, point] : meshPoints(scene.objects.at(selected))) vertexOverlay.selection.insert(id);
+        redraw = true;
+    };
+    auto clearVertices = [&] { vertexOverlay.selection.clear(); redraw = true; };
     auto toggleVertexMode = [&] {
         if (transformMode) endTransform(false);
         scene.previewKey.reset();
@@ -2829,7 +3110,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 
         } else if (canEditVertices()) {
             meshEdit = true;
-            status = "Vertex edit: tap to add/remove, A select all, M move, S scale";
+            stepVertex(true);
+            status = "[ ] browse vertices, Enter or tap to toggle, U edit UV corners";
         } else {
             status = "Select one mesh or spline to edit its points";
         }
@@ -3045,7 +3327,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         return timelineVisible ? timelineStackHeight(height - timelineBottom(height), rows, trackScroll) : 0;
     };
     auto canTransform = [&](bool rotation) {
-        return selected >= 0 && (!editingPoints() || !rotation) && (!meshEdit || (!rotation && !meshSelection.empty()));
+        return selected >= 0 && (!editingPoints() || !rotation) && (!meshEdit || (!rotation && !vertexOverlay.selection.empty()));
     };
     auto poseClipOpen = [&] { return scene.previewClip && !scene.previewClip->node.empty(); };
     auto recordingRun = [&] { return run && (run->recordingTake() || run->recordingRagdoll()); };
@@ -3062,6 +3344,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 result.append(Button::down);
                 result.append(Button::right);
                 result.append(Button::accept,true,navigator->current() >= 0);
+            } else if (transformMenu && (choiceMenu == ChoiceMenu::material || choiceMenu == ChoiceMenu::baseProperty ||
+                       choiceMenu == ChoiceMenu::textureImages || choiceMenu == ChoiceMenu::uvCorners || choiceMenu == ChoiceMenu::textureSlots)) {
+                result.append(Button::up,true);
+                result.append(Button::down);
+                result.append(Button::accept,true);
             }
             result.append(Button::cancel,true);
         } else if (transformMode) {
@@ -3073,6 +3360,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             result.append(interactivePause ? Button::resume : Button::pause,true,run && run->canPause());
             if (!hidePhysics && interactivePause) result.append(Button::step);
             result.append(Button::restart);
+            result.appendTrailing(Button::project,true,true,panel == Button::project);
             if (recordingRun()) {
                 result.append(Button::keep,true,run->recordingCount>0);
                 result.append(Button::discard);
@@ -3085,9 +3373,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             result.appendTrailing(Button::window, false, true, panel == Button::window);
             result.append(Button::object, true, true, panel == Button::object);
             result.append(Button::vertexEdit, false, canEditVertices(), meshEdit || editingPoints());
-            result.append(Button::deleteObject, false, selected >= 0 && !meshEdit && editStrip < 0 && !scene.previewClip && !previewSkin);
+            result.append(Button::deleteObject, false, selected >= 0 && !meshEdit && stripSelection < 0 && !selectedCut && editStrip < 0 && !scene.previewClip && !previewSkin);
             if (!hidePhysics) {
-                result.append(Button::physics, true, selected >= 0 && !meshEdit && editStrip < 0, panel == Button::physics);
+                result.append(Button::physics, true, !meshEdit && editStrip < 0, panel == Button::physics);
                 result.append(Button::recording, false, true, panel == Button::recording);
             }
             result.append(Button::move,true,canTransform(false));
@@ -3097,14 +3385,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             result.append(Button::redo,false,history.canRedo());
             const bool cameras = std::any_of(scene.objects.begin(),scene.objects.end(),[](const auto& o){return o.isCamera();});
             result.append(Button::previousCamera,true,cameras);
-            result.append(Button::cameraLabel);
+            result.append(Button::cameraLabel,false,editStrip < 0,panel == Button::cameraLabel);
             result.append(Button::nextCamera,false,cameras);
             result.append(Button::keyPose,true,selected>=0 && !meshEdit);
             result.append(Button::bake);
         }
         return result;
     };
-    enum class SettingControl { snap, aa, setup, labels, handedness, showPhysics, scale, rotate, move, back, physics, firstItem };
+    enum class SettingControl { snap, aa, setup, labels, handedness, showPhysics, view, scale, rotate, move, back, physics, timelineActions, dimensions, firstItem };
     bitgui::HudControlPointer<SettingControl> controlPointer;
     auto openPhysics = [&] {
         if (selected < 0 || !secondarySelection.empty() || meshEdit || editStrip >= 0 || interactive)
@@ -3127,28 +3415,86 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto controlsVisible = [&] {
         return canNavigateViewport() && !keyDrag && !rangeDrag && overlayFonts.hasFont();
     };
+    auto projectRunPanel = [&] {
+        return interactive && panel == Button::project && editorLayer() == EditorLayer::viewport;
+    };
+    auto previewClose = [](int width,int height) {
+        const int size = std::min({48,width,height});
+        return bitgui::HudControl({width-size,height-size,size,size});
+    };
+    auto previewPlay = [](int width,int height) {
+        const int size = std::min({48,width,height});
+        const int w = std::min(width-size,96);
+        return bitgui::HudControl({width-size-w,height-size,w,size});
+    };
+    enum class PreviewButton { play, close };
+    bitgui::HudControlPointer<PreviewButton> previewPointer;
+    // Each panel exposes its own commands through the same bounds for paint and input.
+    enum class PanelAction { pageUp,pageDown,close,type,submit,recall,find,previous,next,open,setRoot };
+    struct PanelCommand { PanelAction action; const char* label; const char* hint; };
+    static const std::vector<PanelCommand> notesCommands{
+        {PanelAction::pageUp,"Page up","Previous page (Page Up)"},{PanelAction::pageDown,"Page down","Next page (Page Down)"},
+        {PanelAction::close,"Close","Return to the scene (F4 or Esc)"}};
+    static const std::vector<PanelCommand> consoleCommands{
+        {PanelAction::type,"Type","Show the keyboard"},{PanelAction::recall,"History","Recall the previous command (Up)"},
+        {PanelAction::pageUp,"Page up","Scroll back through output"},{PanelAction::pageDown,"Page down","Scroll forward through output"},
+        {PanelAction::submit,"Run","Submit the command (Enter)"},{PanelAction::close,"Close","Close the console (F10 or Esc)"}};
+    static const std::vector<PanelCommand> workspaceCommands{
+        {PanelAction::find,"Find","Type a filename filter (Ctrl+F)"},{PanelAction::previous,"Previous","Previous match (Shift+F3)"},
+        {PanelAction::next,"Next","Next match (F3)"},{PanelAction::setRoot,"Set root","Use the highlighted folder as the workspace (W)"},
+        {PanelAction::open,"Open","Open the highlighted entry (Enter)"}};
+    static const std::vector<PanelCommand> nodeSearchCommands{
+        {PanelAction::find,"Find","Type a node name (Ctrl+F)"},{PanelAction::previous,"Previous","Previous match (Shift+F3)"},
+        {PanelAction::next,"Next","Next match (F3)"}};
+    static const std::vector<PanelCommand> noCommands;
+    auto panelCommands = [&]() -> const std::vector<PanelCommand>& {
+        if (console.open) return consoleCommands;
+        if (projectNotes) return notesCommands;
+        if (navigator) return files ? workspaceCommands : nodeSearchCommands;
+        return noCommands;
+    };
+    auto commandBounds = [&](int i,int count,int width,int height) {
+        const int span = std::min(width,count*90);
+        const int left = (width-span)/2;
+        const int y = console.open ? std::max(0,height-42) :
+            projectNotes ? std::max(0,projectNotes->bottom()-42) : timelineVisible ? Bar::height(height) : 0;
+        return bitgui::CalloutRow{left+i*span/count,y,(i+1)*span/count-i*span/count,std::min(42,height-y)};
+    };
+    bitgui::HudControlPointer<PanelAction> panelCommandPointer;
+    auto showTimelineActions = [&] {
+        return timelineVisible && controlsVisible() && !panel && !meshEdit &&
+            (editStrip >= 0 || stripSelection >= 0 || selectedCut.has_value());
+    };
+    auto timelineActionControl = [&](int width,int height) {
+        return bitgui::HudControl({4,timelineBottom(height)+timelineBar(height)+2,std::min(width,116),36});
+    };
     auto widget = [&](SettingControl control, int width, int height) {
-        const int row = std::max(48, overlayFonts.active->font().ascent + overlayFonts.active->font().descent + 14);
+        const int rows = gizmoSetup ? 4 : int(SettingControl::view)+1;
+        const int row = std::min(std::max(48, overlayFonts.active->font().ascent + overlayFonts.active->font().descent + 14),
+                                 std::max(1,(height-Bar::height(height))/rows));
         return bitgui::HudControl(viewportBar(width,height).pullUpRow(Button::window,180,row,gizmoSetup ? int(control)-int(SettingControl::scale) : int(control)));
     };
     auto panelRow = [&](int index, int width, int height) {
         const auto bar = viewportBar(width,height);
-        auto bounds = bar.pullUpRow(*panel, panelWidth, 48, int(panelItems.size()) - 1 - index);
+        const int rowHeight = std::min(48,std::max(1,(height-Bar::height(height)-4) / std::max(1,int(panelItems.size()))));
+        auto bounds = bar.pullUpRow(*panel, panelWidth, rowHeight, int(panelItems.size()) - 1 - index);
         if (index < panelGroupStart) bounds.y += 4;
         return bitgui::HudControl(bounds);
     };
     auto hitControl = [&](int x, int y, int width, int height) -> std::optional<SettingControl> {
+        if (showTimelineActions() && timelineActionControl(width,height).contains(x,y)) return SettingControl::timelineActions;
+        if (timelineVisible && controlsVisible() && canSizePrimitive() && dimensionsBadge.contains(x,y)) return SettingControl::dimensions;
         if (!hidePhysics && timelineVisible && controlsVisible() && selected >= 0 && bodyBadgeNode == selected && bodyBadge.contains(x,y))
             return SettingControl::physics;
         if (panel == Button::window && timelineVisible && controlsVisible()) {
             const int first = int(gizmoSetup ? SettingControl::scale : SettingControl::snap);
-            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::showPhysics);
+            const int last = int(gizmoSetup ? SettingControl::back : SettingControl::view);
             for (int i = first; i <= last; ++i) {
                 auto id = static_cast<SettingControl>(i);
                 if (widget(id,width,height).contains(x,y)) return id;
             }
         }
-        if (panel && panel != Button::window && timelineVisible && controlsVisible()) {
+        if (panel && panel != Button::window && timelineVisible && (controlsVisible() || projectRunPanel())) {
             for (int i = 0; i < int(panelItems.size()); ++i)
                 if (panelRow(i,width,height).contains(x,y)) return SettingControl(int(SettingControl::firstItem) + i);
         }
@@ -3156,12 +3502,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     };
     auto selectionGizmo = [&](int width,int height) -> std::optional<bitgui::TransformGizmo> {
         if (!timelineVisible || selected<0 || (!controlsVisible() && !gizmoDrag) ||
-            (meshEdit && meshSelection.empty()) || (!gizmoTypes[0] && !gizmoTypes[1] && !gizmoTypes[2]))
+            (meshEdit && vertexOverlay.selection.empty()) || (!gizmoTypes[0] && !gizmoTypes[1] && !gizmoTypes[2]))
             return {};
         const auto camera=previewCamera(scene,frame,nav,float(width)/height);
         auto eye=compose(camera.view,scene.worldPoses(frame)[selected]);
         if (meshEdit) {
-            const auto center=meshSelectionCenter(scene.objects[selected],meshSelection);
+            const auto center=meshSelectionCenter(scene.objects[selected],vertexOverlay.selection);
             for (int r=0;r<3;++r) for(int c=0;c<3;++c) eye[12+r]+=eye[4*c+r]*center[c];
         }
         const auto clip=compose(camera.projection,eye);
@@ -3312,24 +3658,29 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             if (pivot != cameraPivots.end()) displayNavigation.focus = pivot->second;
         }
         const auto gizmo=selectionGizmo(width,height);
+        const auto lightPreview = inlineEdit && inlineEdit->target == EditTarget::lightValue ? draftLight(false) : std::nullopt;
         renderer.draw(frame, displayView, RenderPass::scene, displayNavigation, (interactive && !interactivePause) || renderView ? -1 : selected,
                       renderView ? 0 : interactivePause ? 1 : space.framebufferY(base + displayBar), groupSelected,
                       run ? &run->looks : nullptr, runFrame,
                       run ? &run->localOffsets : nullptr, {space.pixelWidth, space.pixelHeight},
-                      meshEdit && !interactive && !renderView ? &meshSelection : nullptr,
+                      meshEdit && !interactive && !renderView ? &vertexOverlay : nullptr,
                       interactive || renderView ? nullptr : &secondarySelection, renderView,
-                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, livePostprocess, renderView && scene.renderCameraName(frame).empty(), !bodyEditor && !gizmo.has_value());
+                      run ? run->skinOverride() : skinAudition ? &*skinAudition : nullptr, run ? &run->materialFrames : nullptr, renderView || livePostprocess, renderView && scene.renderCameraName(frame).empty(), !bodyEditor && !gizmo.has_value(), lightPreview ? &*lightPreview : nullptr);
         auto& canvas = *overlayFonts.active;
         auto flushHud = [&] { renderer.flushHud(canvas, space); };
-        const std::string cameraLabel = "Camera: " + (renderView && !scene.renderCameraName(frame).empty() ? scene.renderCameraName(frame) : scene.inspectionCameraLabel());
+        const auto& movieCamera = scene.renderCameraName(frame);
+        const std::string cameraLabel = panel == Button::cameraLabel
+            ? "Movie frame " + std::to_string(scene.start + frame) + " | Camera: " + (movieCamera.empty() ? "None" : movieCamera)
+            : "Camera: " + (renderView && !scene.renderCameraName(frame).empty() ? scene.renderCameraName(frame) : scene.inspectionCameraLabel());
         if (interactive) {
             if (timelineVisible && overlayFonts.hasFont()) {
                 drawCalloutColumn(canvas, {cameraLabel}, width, height, displayBar, bitgui::CalloutAnchor::left, width/3);
-                const std::string label = interactivePause ?
+                std::string label = interactivePause ?
                     (hidePhysics ? "PAUSED  P RESUME" : "PAUSED  P RESUME  F8 STEP  M/R/S TRANSFORM") :
                     run && run->takeIsFull() ? "TAKE FULL  ENTER KEEP  ESC CANCEL" :
                     run && (run->recordingTake() || run->recordingRagdoll()) ?
                         "RECORDING  "+std::to_string(run->recordingCount)+(run->recordingCount==1?" NODE  ":" NODES  ")+"ENTER KEEP  ESC CANCEL" : "INTERACTIVE (ESC to cancel)";
+                if (!hidePhysics && run && run->hasSensors) label += "  |  Sensor hits: " + std::to_string(run->sensorHits());
                 const auto text = run ? run->ruleHud(interactivePause.has_value()) : std::string{};
                 drawCalloutColumn(canvas, text.empty() ?
                                   std::initializer_list<std::string_view>{label} :
@@ -3412,6 +3763,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             drawTimelinePlayhead(canvas, scale, frame, displayBar);
             canvas.setVerticalOrigin(0);
             bodyBadge = {};
+            dimensionsBadge = {};
             if(inlineEdit) tips.begin();
             if ((timelineVisible || inlineEdit) && overlayFonts.hasFont()) {
                 const int columnWidth = std::max(0, (width - 60) / 2);
@@ -3428,7 +3780,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         if (editingPoints()) detail = "SPLINE POINT | [ ] cycle, M move, Tab finish";
                         else if (meshEdit)
                             detail = (scene.objects[selected].skin ? "BIND POSE | " : "VERTEX EDIT | ") +
-                                     std::to_string(meshSelection.size()) + " selected";
+                                     (vertexOverlay.cursor ? "Vertex " + std::to_string(*vertexOverlay.cursor) + " | " : std::string{}) +
+                                     std::to_string(vertexOverlay.selection.size()) + " selected";
                         else if (!scene.objects[selected].material.empty()) {
                             const auto& material = scene.objects[selected].material;
                             const auto uses = scene.materialUseCount(material);
@@ -3461,6 +3814,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             bodyBadge = {x, row.y + row.height/2 - 16, std::min(buttonWidth,width-x-4), 32};
                             bitgui::HudControl(bodyBadge).disclosure(canvas,bodyBadgeText,"Edit physics body (O, B)");
                         } else bodyBadgeNode = -1;
+                        if (row.width && controlsVisible() && !inlineEdit && canSizePrimitive()) {
+                            const int x = bodyBadge.width ? bodyBadge.x + bodyBadge.width + 4 : row.x + row.width + 4;
+                            const int y = bodyBadge.width ? bodyBadge.y : row.y + (detail.empty() ? 0 : row.height) + row.height/2 - 16;
+                            const int w = 32 + bitgui::measureBdfLine(canvas.font(),"Dimensions");
+                            dimensionsBadge = {std::min(x,std::max(0,width-w)), x+w > width ? y-32 : y, std::min(w,width), 32};
+                            bitgui::HudControl(dimensionsBadge).disclosure(canvas,"Dimensions","Set the primitive's local mesh dimensions");
+                        }
                     }
                 } else drawCalloutColumn(canvas, {cameraLabel}, width, height, base + displayBar, bitgui::CalloutAnchor::left, columnWidth);
             }
@@ -3481,12 +3841,51 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 const std::string_view label = edit.target == EditTarget::uv ? "U, V" : edit.target == EditTarget::clipName ? "New clip name" : edit.target == EditTarget::bakeStart ? "Bake start" : edit.target == EditTarget::bakeEnd ? "Bake end" : edit.target == EditTarget::rangeStart ? "Render start" :
                     edit.target == EditTarget::rangeEnd ? "Render end" :
                     edit.target == EditTarget::materialValue ? std::string_view(edit.property) : "Frame";
-                if (edit.components >= 3) {
-                    const auto& font = canvas.font();
-                    const int required = 32 + 3*(font.ascent+font.descent+3);
-                    drawCalloutColumn(canvas,{edit.text,label,"[color picker]"},width,std::min(height,std::max(top,required)),0,
-                                      bitgui::CalloutAnchor::left,std::min(300,width-24),bitgui::CalloutCaret{edit.caret},true,x-28,&edit.pickerRow);
+                if (edit.target == EditTarget::clipName || (edit.pad && !edit.components)) {
+                    const int w = std::min(width, 320), row = std::min(42,height/8);
+                    const int left = (width-w)/2, bottom = (height-5*row)/2;
+                    if (edit.pad) {
+                        edit.padBounds = {left,bottom,w,4*row};
+                        bitgui::HudControl({left,bottom+4*row,w,row}).button(canvas,
+                            (!edit.property.empty() ? edit.property + "   " : edit.clipTime ? "Clip frame   " : "Movie frame   ") + edit.pad->value());
+                        edit.pad->draw(canvas, edit.padBounds);
+                    } else {
+                        drawCalloutColumn(canvas,{edit.text,label},width,height/2+row,0,
+                            bitgui::CalloutAnchor::center,w,bitgui::CalloutCaret{edit.caret});
+                        edit.applyRow = {left,bottom,w/2,row};
+                        edit.cancelRow = {left+w/2,bottom,w/2,row};
+                        bitgui::HudControl(edit.applyRow).button(canvas,"Create clip");
+                        bitgui::HudControl(edit.cancelRow).button(canvas,"Cancel");
+                    }
+                } else if (edit.components) {
+                    const int w = std::min(320,width), row = std::min(42,height/(edit.target == EditTarget::uv ? 12 : 8));
+                    const int left = (width-w)/2;
+                    const int bottom = edit.target == EditTarget::uv ? std::max(0,height/2-5*row) : (height-6*row)/2;
+                    if (!edit.picker) canvas.rect(left,bottom,w,5*row,{.055f,.085f,.11f,.95f});
+                    auto cell = [&](int level, int column, int count) {
+                        return bitgui::CalloutRow{left+w*column/count,bottom+level*row,w/count,row};
+                    };
                     if (edit.picker) edit.picker->draw(canvas,width,height);
+                    else if (edit.pad) {
+                        edit.padBounds = {left,bottom,w,4*row};
+                        bitgui::HudControl(cell(4,0,1)).button(canvas,edit.property+"   "+edit.pad->value());
+                        edit.pad->draw(canvas,edit.padBounds);
+                    } else {
+                        bitgui::HudControl(cell(4,0,1)).button(canvas,edit.property+"   "+edit.text);
+                        for (int i=0; i<edit.components; ++i) {
+                            edit.componentRows[i]=cell(3,i,edit.components);
+                            bitgui::HudControl(edit.componentRows[i]).choice(canvas,
+                                edit.components==1 ? "Edit value" : std::string("Edit ")+(edit.target == EditTarget::uv ? "UV" : edit.target == EditTarget::dimensions && edit.components == 2 ? "XZ" : edit.target == EditTarget::lightValue ? "RGB" : "XYZW")[i],false);
+                        }
+                        if (edit.offersColorPicker()) {
+                            edit.pickerRow=cell(2,0,1);
+                            bitgui::HudControl(edit.pickerRow).button(canvas,"Color picker");
+                        }
+                        edit.applyRow=cell(1,0,2);
+                        edit.cancelRow=cell(1,1,2);
+                        bitgui::HudControl(edit.applyRow).button(canvas,"Apply");
+                        bitgui::HudControl(edit.cancelRow).button(canvas,"Cancel");
+                    }
                 } else drawCalloutColumn(canvas, {edit.text, label}, width, top, 0,
                                   bitgui::CalloutAnchor::left, std::min(edit.target == EditTarget::materialValue ? 300 : 180,
                                                                width - 24), bitgui::CalloutCaret{edit.caret}, true, x - 28);
@@ -3510,6 +3909,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                         [node](const auto& entry) { return entry.first == node; });
                                 }, hudAccent);
         }
+        if (renderView) {
+            previewPlay(width,height).toggle(canvas,playing ? "Pause" : "Play",playing,"Toggle playback (Space)");
+            previewClose(width,height).closeButton(canvas,"Return to editor (Esc or F12)");
+        }
+        if (showTimelineActions())
+            timelineActionControl(width,height).disclosure(canvas,"Timeline","Actions for this clip or key (Shift+K)");
         if (hasToolbar())
             viewportBar(width, height).draw(canvas, barInput.selecting(), hudAccent, showControlLabels,
                 [](Button b)->Bar::Help {
@@ -3520,9 +3925,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case Button::focus: return {{}, "Tap to frame selection (F). Double-tap to deselect all."};
                     case Button::gamepad: return {{}, "Interactive mode (F5 to enter, Esc to exit)"};
                     case Button::save: return {{}, "Save project (Ctrl+S)"};
-                    case Button::project: return {{}, "New, open or save a project"};
+                    case Button::project: return {{}, "Project files, notes and tools"};
                     case Button::object: return {{}, "Manage nodes; select follower then target to set tracking"};
-                    case Button::physics: return {{}, "Body settings and release cues"};
+                    case Button::physics: return {{}, "World settings, bodies and release cues"};
                     case Button::recording: return {{}, "Choose recording targets or record an Interactive take"};
                     case Button::window: return {{}, "Window and viewport settings"};
                     case Button::move: return {{}, "Move selection (M)"};
@@ -3535,6 +3940,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case Button::restart: return {{}, "Restart run (F7)"};
                     case Button::step: return {{}, "Step physics (F8)"};
                     case Button::pause: case Button::resume: return {{}, "Pause or resume the run (P)"};
+                    case Button::cameraLabel: return {{}, "Movie camera and cuts at the playhead (C / Shift+C)"};
                     case Button::previousCamera: return {{}, "Previous camera (<)"};
                     case Button::nextCamera: return {{}, "Next camera (>)"};
                     case Button::vertexEdit: return {{}, "Edit mesh vertices or spline points (Tab). Skinned meshes use their bind pose."};
@@ -3548,6 +3954,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 widget(SettingControl::rotate,width,height).toggle(canvas,"Rotate",gizmoTypes[1]);
                 widget(SettingControl::scale,width,height).toggle(canvas,"Scale",gizmoTypes[2]);
             } else {
+                widget(SettingControl::view,width,height).disclosure(canvas,"View","Directions, transform steps, HUD font and postprocessing (F9, V)");
                 widget(SettingControl::showPhysics,width,height).toggle(canvas,"Show physics controls",!hidePhysics,"Toggle physics controls (F9, B)");
                 widget(SettingControl::handedness,width,height).toggle(canvas,"Left-handed toolbar",leftHanded,"Mirror toolbar positions (F9, H)");
                 widget(SettingControl::labels,width,height).toggle(canvas,"Show control labels",showControlLabels);
@@ -3558,7 +3965,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 widget(SettingControl::aa,width,height).slider(canvas,"AA "+sampleLabel(app.msaaSamples),int(index),int(levels.size()),"Adjust antialiasing (F9, A)");
             }
         }
-        if (panel && panel != Button::window && timelineVisible && controlsVisible()) {
+        if (panel && panel != Button::window && timelineVisible && (controlsVisible() || projectRunPanel())) {
             for (int i = 0; i < int(panelItems.size()); ++i)
                 panelRow(i,width,height).choice(canvas,panelItems[i].first,i == panelChoice);
         }
@@ -3584,7 +3991,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             flushHud();
             tips.begin();
             bitgui::Tooltips::Binding consoleTips(consoleCanvas,tips);
-            console.draw(consoleCanvas, width, height, scene.language == ProjectLanguage::scheme ? "Plague Scheme" : "YAML");
+            console.draw(consoleCanvas, width, std::max(1,height-42), scene.language == ProjectLanguage::scheme ? "Plague Scheme" : "YAML");
             renderer.flushHud(consoleCanvas, space);
         } else flushHud();
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -3594,6 +4001,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             flushHud();
         }
 #endif
+        const auto& commands = panelCommands();
+        for (int i=0; i<int(commands.size()); ++i) {
+            const auto bounds = commandBounds(i,int(commands.size()),width,height);
+            bitgui::HudControl(bounds).button(canvas,commands[i].label);
+            canvas.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,commands[i].hint);
+        }
         tips.draw(canvas,width,height);
         flushHud();
         swap();
@@ -3639,6 +4052,228 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         placingClip = recordHud = false;
         transformMenu.emplace(title,std::move(rows),"Up/Down choose   Enter select   Esc close");
         redraw = true;
+    };
+    struct ViewDirection { const char* label; const char* keys; Matrix orientation; };
+    const ViewDirection directions[] = {
+        {"Front","vfr",identityMatrix},{"Back","vba",axisRotation(1,180)},
+        {"Top","vto",axisRotation(0,90)},{"Bottom","vbo",axisRotation(0,-90)},
+        {"Left","vle",axisRotation(1,90)},{"Right","vri",axisRotation(1,-90)}
+    };
+    auto alignView = [&](const Matrix& orientation) {
+        auto before = nav;
+        scene.inspectionCamera.clear();
+        if (frameSelection(nav,false)) {
+            nav.focus->framed = true;
+            nav.viewOrientation = orientation;
+            nav.yaw = nav.pitch = nav.x = nav.y = 0;
+            history.recordView(std::move(before),nav);
+            status.clear();
+        } else status = "No geometry to frame";
+        redraw = true;
+    };
+    auto resetViewport = [&] {
+        scene.inspectionCamera.clear();
+        auto before = std::exchange(nav,Navigation{});
+        if (!(before == nav)) history.recordView(std::move(before),nav);
+        status.clear();
+        redraw = true;
+    };
+    auto openSteps = [&] {
+        static constexpr const char* labels[]{"Translation","Rotation (degrees)","Scaling"};
+        std::vector<MenuItem> items;
+        for (int i=0; i<3; ++i) {
+            items.emplace_back(std::string(labels[i])+"   "+bitgui::formatHudNumber(transformSteps[i]),[&,i]{
+                startInlineEdit(EditTarget::transformStep,{},-1,i);
+                if (inlineEdit) {
+                    inlineEdit->property = labels[i];
+                    inlineEdit->pad.emplace(transformSteps[i]);
+                    status = "Enter a positive transform step";
+                }
+            });
+        }
+        playing = false;
+        openToolbarMenu("Transform steps",std::move(items));
+    };
+    auto setEffect = [&](const fs::path& shader) {
+        renderer.setPostprocess(shader); // Compile before replacing the project's working reference.
+        app.postprocessShader = shader;
+        livePostprocess = !shader.empty();
+        status = livePostprocess ? "Postprocessing: " + shader.filename().u8string() : "Postprocessing cleared";
+        redraw = true;
+    };
+    auto toggleEffect = [&] {
+        if (app.postprocessShader.empty()) {
+            if (interactive) status = "Choose a postprocessing shader in the editor first";
+            else chooseFile(window,OpenFile::postprocess);
+            return;
+        }
+        if (!livePostprocess) renderer.setPostprocess(app.postprocessShader);
+        livePostprocess = !livePostprocess;
+        status = livePostprocess ? "Live postprocessing on" : "Live postprocessing off";
+        redraw = true;
+    };
+    auto openEffect = [&] {
+        std::vector<MenuItem> items;
+        const auto& file = app.postprocessShader;
+        if (!file.empty()) items.emplace_back(livePostprocess ? "Turn live preview off" : "Turn live preview on",toggleEffect);
+        items.emplace_back("Choose shader...",[&]{ chooseFile(window,OpenFile::postprocess); });
+        if (!file.empty()) items.emplace_back("Clear shader",[&]{ setEffect({}); });
+        openToolbarMenu("Postprocessing | " + (file.empty() ? std::string("None") : file.filename().u8string()),std::move(items));
+    };
+    auto openViewMenu = [&] {
+        panel.reset();
+        std::vector<MenuItem> items;
+        for (const auto& direction : directions)
+            items.emplace_back(direction.label,[&,orientation=direction.orientation]{ alignView(orientation); });
+        items.emplace_back("Reset view",resetViewport);
+        items.emplace_back("Transform steps...",openSteps);
+        items.emplace_back("Next HUD font (" + overlayFonts.currentName() + ")",[&]{ status = overlayFonts.cycle(); });
+        items.emplace_back("Postprocessing...",openEffect);
+        openToolbarMenu("View",std::move(items));
+    };
+    auto openTimelineActions = [&] {
+        std::vector<MenuItem> items;
+        std::string title = "Timeline";
+        playing = false;
+        auto move = [&](int at, bool local, std::function<bool(int)> apply) {
+            items.emplace_back(local ? "Move to clip frame..." : "Move to movie frame...",
+                [&, at, local, apply]{ startTimelineMove(at, local, apply); });
+        };
+        if (editStrip < 0 && stripSelection >= 0) {
+            const int row = stripSelection;
+            const auto strip = strips.at(row);
+            title = strip.label();
+            items.emplace_back("Open clip", [&,row]{ openStrip(row); });
+            move(strip.first,false,[&,row,strip](int to){ return moveStrip(row,to-strip.first); });
+            if (strip.source == StripSource::placed || strip.source == StripSource::skin)
+                items.emplace_back("Remove placement",removeSelectedPlacement);
+        } else if (selectedCut && scene.cameraCuts.count(*selectedCut)) {
+            const int at = *selectedCut;
+            title = "Cut to " + scene.cameraCuts.at(at);
+            move(at,false,[&,at](int to){
+                if (scene.cameraCuts.count(to)) throw std::runtime_error("A camera cut already exists there");
+                moveCameraCut(at,to); selectCameraCut(to); return true;
+            });
+            items.emplace_back("Remove camera cut",[&,at]{ setCameraCut(at,{}); clearKeyEditTarget(); });
+        } else if (editStrip >= 0) {
+            title = strips.at(editStrip).label();
+            if (auto clip = activeMaterialClip()) {
+                const auto prop = activeProperty();
+                title += " / " + prop;
+                const bool keyed = clip->keys.count(frame) && clip->keys.at(frame).count(prop);
+                if (!prop.empty()) items.emplace_back(keyed ? "Edit value..." : "Add property key...",
+                    [&,keyed]{ editClipProperty(!keyed); });
+                if (keyed) {
+                    move(frame,true,[&,from=frame](int to){ retimeProperty(from,to); return true; });
+                    items.emplace_back("Remove property key",removePropertyKey);
+                }
+            } else if (scene.previewClip && !scene.previewClip->node.empty()) {
+                const int key = localPoseKeyIndex();
+                items.emplace_back(key >= 0 ? "Update pose key" : "Add pose key",setKey);
+                if (key > 0) {
+                    move(frame,true,[&,key](int to){ return retimeClipKey(key,to); });
+                    items.emplace_back("Remove pose key",[&,key]{ removeClipPoseKey(key); });
+                }
+            } else if (selectedMaterialKey && strips.at(editStrip).source == StripSource::material) {
+                const auto key = *selectedMaterialKey;
+                items.emplace_back("Edit value...",[&,key]{ editMaterialValue(key); });
+                move(key.frame,false,[&,key](int to){
+                    if (scene.materials.at(key.material).keys.count(to)) throw std::runtime_error("Material key already exists there");
+                    moveMaterialKey(key.material,key.frame,to); selectMaterialKey(key.material,to,key.row); return true;
+                });
+                items.emplace_back("Remove material key",[&,key]{
+                    history.record(scene.objects,-1,scene.materials);
+                    scene.materials.at(key.material).removeKey(key.frame,{});
+                    clearKeyEditTarget(); closeClip();
+                });
+            } else if (strips.at(editStrip).source == StripSource::pose && !selectedKeys.empty()) {
+                const int from = selectedKeys.count({selected,frame}) ? frame : selectedKeys.begin()->second;
+                move(from,false,[&,from](int to){
+                    if (!canMovePoseKeys(scene,selectedKeys,to-from,last)) throw std::runtime_error("Keys collide or exceed the timeline");
+                    movePoseKeys(to-from); clearKeyEditTarget(); return true;
+                });
+                items.emplace_back("Cycle interpolation",[&]{ changeSelectedKeys(false); });
+                items.emplace_back("Remove selected pose keys",[&]{ changeSelectedKeys(true); clearKeyEditTarget(); closeClip(); });
+            }
+            items.emplace_back("Return to movie",closeClip);
+        }
+        if (!items.empty()) openToolbarMenu(title,std::move(items));
+    };
+    auto openMaterialProperties = [&] {
+        if(selected<0 || !scene.materials.count(scene.objects[selected].material)) {
+            status="Select a mesh with a material"; return;
+        }
+        const auto& material=scene.materials.at(scene.objects[selected].material);
+        std::vector<bitgui::NumericHudMenu::Row> rows;
+        for(const auto& entry:material.properties)
+            if(!material.imageSlot(entry.first)) rows.emplace_back(entry.first);
+        if(rows.empty()) { status="This material has no numeric properties"; return; }
+        transformMenu.emplace(scene.objects[selected].material,std::move(rows),"Up/Down choose   Enter edit   Esc cancel");
+        choiceMenu=ChoiceMenu::baseProperty; placingClip=false;
+    };
+    auto toggleSmoothShading = [&] {
+        if (selected < 0 || groupSelected || scene.objects[selected].batches.empty()) {
+            status = "Select a mesh for smoothing";
+        } else {
+            try {
+                auto before = scene.objects;
+                auto changed = scene.objects[selected];
+                const bool smooth = !changed.smoothShading.value_or(false);
+                changed.smoothShading = smooth;
+                renderer.prepareMesh(changed);
+                scene.objects[selected] = std::move(changed);
+                history.record(std::move(before));
+                status = smooth ? "Smooth shading" : "Flat shading";
+            } catch (const std::exception& error) {
+                status = error.what();
+            }
+        }
+    };
+    auto copyMaterial = [&](const std::string& name) {
+        auto copy = scene.materials.at(name);
+        copy.placedValues.clear();
+        copy.placedDrivers.clear();
+        if (!copy.shaderPath.empty()) copy.shader = renderer.loadEffect(copy.shaderPath);
+        return copy;
+    };
+    auto makeMeshMaterial = [&] {
+        auto& node = scene.objects.at(selected);
+        const auto base = node.material.empty() ? node.name + "_Material" : node.material + "_Copy";
+        auto name = base;
+        for (int i = 2; scene.materials.count(name); ++i) name = base + "_" + std::to_string(i);
+        auto material = node.material.empty()
+            ? Material::phong().withShader(node.shaderPath, node.shaderPath.empty() ? nullptr : renderer.loadEffect(node.shaderPath))
+            : copyMaterial(node.material);
+        history.record(scene.objects, -1, scene.materials);
+        scene.materials.emplace(name, std::move(material));
+        node.material = name;
+        node.shaderPath.clear();
+        node.shader.reset();
+        status = "Assigned " + name;
+        redraw = true;
+    };
+    auto openMaterialMenu = [&] {
+        if (selected < 0 || groupSelected || !secondarySelection.empty() || meshEdit ||
+            editStrip >= 0 || scene.objects[selected].batches.empty()) {
+            status = "Select one mesh in Object mode";
+            return;
+        }
+        const auto& node = scene.objects[selected];
+        const bool named = !node.material.empty();
+        const auto uses = named ? scene.materialUseCount(node.material) : 0;
+        const auto& shader = named ? scene.materials.at(node.material).shaderPath : node.shaderPath;
+        std::vector<MenuItem> items;
+        if (!scene.materials.empty()) items.emplace_back("Assign material...", openMaterialHud);
+        if (!named || uses > 1) items.emplace_back(named ? "Make unique" : "Create material", makeMeshMaterial);
+        if (named) {
+            items.emplace_back("Properties...", openMaterialProperties);
+            items.emplace_back("Textures...", openTextureSlots);
+        }
+        items.emplace_back("Shader: " + (shader.empty() ? std::string("Phong") : shader.filename().u8string()),
+                           [&]{ chooseFile(window, OpenFile::materialShader); });
+        if (!shader.empty()) items.emplace_back("Restore Phong", [&]{ assign({}); });
+        auto title = named ? node.material + " (" + std::to_string(uses) + (uses == 1 ? " mesh)" : " meshes)") : "Material for " + node.name;
+        openToolbarMenu(title, std::move(items));
     };
     auto barTransform = [&](SDL_Keycode key) {
         beginEditorTransform(key);
@@ -3775,6 +4410,94 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 #ifdef __ANDROID__
     AndroidPairing pairing;
 #endif
+    auto toggleRenderView = [&] {
+        scene.previewKey.reset();
+        closeClip();
+        renderView = !renderView;
+        scrubbing = panning = orbiting = false;
+        status.clear();
+        redraw = true;
+    };
+    bool exportAfterSave = false;
+    auto movieNeedsSave = [&] {
+        return untitled || history.dirty() || savedSamples != app.msaaSamples || savedPostprocess != app.postprocessShader;
+    };
+    auto chooseMovieDestination = [&] {
+        auto output = fs::absolute(path);
+        output.replace_extension(".mp4");
+#ifdef __ANDROID__
+        pickAndroidDocument(AndroidPicker::video,output.filename());
+#elif defined(__linux__)
+        pickerResult = videoDialog;
+        scenePicker.emplace(window,output.parent_path(),std::vector<std::string>{".mp4"},output.filename());
+#else
+        static const SDL_DialogFileFilter filter[] = {{"MP4 video", "mp4"}};
+        static int code = videoDialog;
+        SDL_ShowSaveFileDialog(saveDialogResult,&code,window,filter,1,output.u8string().c_str());
+#endif
+        choosingVideo = true;
+        redraw = true;
+    };
+    auto saveAndExport = [&] {
+        if (untitled) {
+            chooseSceneDestination(true);
+            exportAfterSave = choosingSceneSave;
+        } else {
+            save();
+            chooseMovieDestination();
+        }
+    };
+    auto exportSavedMovie = [&] {
+        if (movieNeedsSave())
+            openToolbarMenu("Save project before exporting",{{"Save and export...",saveAndExport}});
+        else chooseMovieDestination();
+    };
+    auto requestVideoExport = [&] {
+        if (choosingVideo || choosingSceneSave) return;
+        playing = false;
+        if (videoExport.running()) openToolbarMenu("An export is already running",{});
+        else if (scene.renderCameraName(frame).empty())
+            openToolbarMenu("A movie camera is needed",{{"Use current viewport",[&]{
+                cutToCurrentView();
+                if (!scene.renderCameraName(frame).empty()) exportSavedMovie();
+            }}});
+        else exportSavedMovie();
+        redraw = true;
+    };
+    auto toggleNotes = [&] {
+        if (projectNotes) {
+            projectNotes.reset();
+            status.clear();
+        } else {
+            try {
+                if (!overlayFonts.hasFont()) throw std::runtime_error("Project notes require a HUD font");
+                projectNotes.emplace(app.projectText.empty() ? "This project has no notes." : readTextFile(app.projectText));
+                if (run) run->clearRuleInput(frame);
+            } catch (const std::exception& error) { status = error.what(); }
+        }
+        redraw = true;
+    };
+    auto toggleConsole = [&] {
+        if (!projectScript) status = "The project console requires LANGUAGE yaml or scheme";
+        else if (console.open) {
+            console.open = false;
+            SDL_StopTextInput(window);
+        } else if (SDL_StartTextInput(window)) {
+            console.open = true;
+            if (run) { run->clearRuleInput(frame); run->release(frame); }
+        } else status = SDL_GetError();
+        redraw = true;
+    };
+    auto consoleKey = [&](SDL_Keycode key,SDL_Keymod modifiers) {
+        console.key(key,modifiers,[&](const std::string& source) {
+            auto reply = projectScript->submit(source,run.get(),frame);
+            return bitgui::ConsoleReply{std::move(reply.text),reply.incomplete};
+        });
+    };
+    auto showHelp = [&] {
+        if (!openHelp()) status = "Could not open ToyFix help";
+        redraw = true;
+    };
     auto togglePanel = [&](Button button) {
         if (panel == button) { panel.reset(); return; }
         panelItems.clear();
@@ -3783,24 +4506,99 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
         panelChoice = 0;
         gizmoSetup = false;
         switch (button) {
+        case Button::cameraLabel:
+            playing = false;
+            panelItems.emplace_back(scene.inspectionCameraNode() < 0 ? "Cut to viewport here" :
+                "Cut to " + scene.inspectionCamera + " here",cutToCurrentView);
+            if (scene.cameraCuts.count(frame))
+                panelItems.emplace_back("Clear cut here",[&]{ setCameraCut(frame,{}); });
+            break;
         case Button::project:
-            panelItems = {{"New", [&]{ switchDocument({{},false,true}); }},
-                          {"Open", [&]{ chooseFile(window,false); }},
-                          {"Save As", [&]{ requestSave(true); }}};
+            if (!interactive) {
+                panelItems = {{"New", [&]{ switchDocument({{},false,true}); }},
+                              {"Open", [&]{ chooseFile(window, OpenFile::sceneOrFbx); }},
+                              {"Save As", [&]{ requestSave(true); }}};
 #ifdef __ANDROID__
-            panelItems.emplace_back("Open project folder", []{ pickAndroidDocument(AndroidPicker::folder); });
-            if (pairing.available())
-                panelItems.emplace_back(pairing.token.empty() ? "Connect to ChatGPT" : "Disconnect ChatGPT", [&]{
-                    if (pairing.token.empty()) status = "Pairing code: " + pairing.connect(control.mailbox());
-                    else { pairing.disconnect(); status = "ChatGPT disconnected"; }
-                });
+                panelItems.emplace_back("Open project folder", []{ pickAndroidDocument(AndroidPicker::folder); });
+                if (pairing.available())
+                    panelItems.emplace_back(pairing.token.empty() ? "Connect to ChatGPT" : "Disconnect ChatGPT", [&]{
+                        if (pairing.token.empty()) status = "Pairing code: " + pairing.connect(control.mailbox());
+                        else { pairing.disconnect(); status = "ChatGPT disconnected"; }
+                    });
 #endif
+                panelItems.emplace_back("Browse workspace",[&]{ openNavigator(true); });
+            }
+            panelItems.emplace_back("Project notes",toggleNotes);
+            panelItems.emplace_back("Help",showHelp);
+            if (projectScript) panelItems.emplace_back("Script console",toggleConsole);
+            if (!interactive) {
+                panelItems.emplace_back("Preview render",toggleRenderView);
+                panelItems.emplace_back("Export video...",requestVideoExport);
+            }
             break;
         case Button::object:
             if (!meshEdit) panelItems.emplace_back("Add object",openAddMenu);
             if (selected >= 0) panelItems.emplace_back("Rename object", [&]{
                 startInlineEdit(EditTarget::name, scene.objects[selected].name);
             });
+            if (editStrip < 0 && selected >= 0 && !groupSelected && secondarySelection.empty() &&
+                !scene.objects[selected].batches.empty()) {
+                panelItems.emplace_back("Mesh...", [&]{
+                    const bool smooth = scene.objects.at(selected).smoothShading.value_or(false);
+                    std::vector<MenuItem> items;
+                    if (canSizePrimitive()) items.emplace_back("Dimensions...",openDimensions);
+                    if (meshEdit) {
+                        items.emplace_back("Edit UV corners...", openUvCorners);
+                        items.emplace_back("Select all vertices", selectAllVertices);
+                        items.emplace_back("Clear vertex selection", clearVertices);
+                        items.emplace_back("Previous vertex", [&]{ stepVertex(false); });
+                        items.emplace_back("Next vertex", [&]{ stepVertex(true); });
+                        if (vertexOverlay.cursor) {
+                            const unsigned id = *vertexOverlay.cursor;
+                            const auto action = vertexOverlay.selection.count(id) ? "Deselect vertex " : "Select vertex ";
+                            items.emplace_back(action + std::to_string(id), [&, id]{ toggleVertex(id); });
+                        }
+                    } else items.emplace_back(smooth ? "Smooth shading: On" : "Smooth shading: Off", toggleSmoothShading);
+                    openToolbarMenu("Mesh", std::move(items));
+                });
+                if (!meshEdit) panelItems.emplace_back("Material...", openMaterialMenu);
+            }
+            if (!meshEdit && editStrip < 0 && selected >= 0 && !groupSelected && secondarySelection.empty() && scene.objects[selected].light) {
+                panelItems.emplace_back("Light...", [&] {
+                    if (selected < 0 || !scene.objects.at(selected).light)
+                        throw std::runtime_error("Select a light to edit its properties");
+                    const auto& light = *scene.objects[selected].light;
+                    MaterialValue color{3};
+                    std::copy(light.color.begin(), light.color.end(), color.values.begin());
+                    const MaterialValue intensity{1,{light.intensity}};
+                    std::vector<MenuItem> items;
+                    auto property = [&](const std::string& label, MaterialValue value) {
+                        items.emplace_back(label + "   " + formatMaterialValue(value), [&,label,value] {
+                            startInlineEdit(EditTarget::lightValue, {}, -1);
+                            if (!inlineEdit) return;
+                            inlineEdit->nodeName = scene.objects.at(selected).name;
+                            loadComponentValue(label,value);
+                        });
+                    };
+                    property("Color",color);
+                    property("Intensity",intensity);
+                    openToolbarMenu("Light",std::move(items));
+                });
+            }
+            if (selected >= 0 && !meshEdit && editStrip < 0 && !scene.previewClip && !previewSkin) {
+                const auto& child = scene.objects.at(selected);
+                if (child.parent < 0) {
+                    panelItems.emplace_back("Parent: none", nullptr);
+                } else {
+                    const auto parentName = scene.objects.at(child.parent).name;
+                    panelItems.emplace_back("Parent > " + parentName, [&,childName=child.name,parentName] {
+                        if (selected < 0 || scene.objects.at(selected).name != childName) return;
+                        const int parent = scene.objects[selected].parent;
+                        if (parent >= 0 && scene.objects.at(parent).name == parentName)
+                            selectNode(parent,false,false);
+                    });
+                }
+            }
             panelItems.emplace_back("Scene navigator",[&]{ openNavigator(); });
             if (!meshEdit && editStrip < 0 && selected >= 0 && secondarySelection.size() <= 1) {
                 const bool pair = !secondarySelection.empty();
@@ -3818,6 +4616,24 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             }
             break;
         case Button::physics:
+            panelItems.emplace_back("World settings...", [&] {
+                const auto spec = interactionSpec();
+                const bool generated = std::any_of(scene.objects.begin(), scene.objects.end(),
+                    [](const Object& node) { return node.skin && node.skin->autoRagdoll; });
+                const auto engine = spec.effectiveEngine(physicsOverride, generated);
+                const auto speed = static_cast<float>(spec.physicsSpeed);
+                const char* engineLabel = spec.physics.empty() && !generated ? "None (no bodies)" : physicsEngineName(engine);
+                openToolbarMenu(std::string("World settings | Engine: ") + engineLabel, {
+                    {"Simulation speed   " + bitgui::formatHudNumber(speed) + "x", [&,speed] {
+                        startInlineEdit(EditTarget::worldSpeed, bitgui::formatHudNumber(speed), -1);
+                        if (!inlineEdit) return;
+                        inlineEdit->property = "Simulation speed";
+                        inlineEdit->pad.emplace(speed);
+                        status = "Enter a speed greater than 0 and at most 1";
+                    }}
+                });
+            });
+            if (selected < 0) break;
             if (!scene.objects[selected].batches.empty() && secondarySelection.empty())
                 panelItems.emplace_back("Body settings",openPhysics);
             panelItems.emplace_back("Release cue",releaseMenu);
@@ -3830,14 +4646,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             break;
         default: break;
         }
-        if (button == Button::object && overlayFonts.active)
+        if ((button == Button::object || button == Button::cameraLabel) && overlayFonts.active)
             for (const auto& item : panelItems)
                 panelWidth = std::max(panelWidth, bitgui::measureBdfLine(overlayFonts.active->font(), item.first) + 24);
         panel = button;
     };
     auto activatePanelItem = [&](int index) {
+        const auto& action = panelItems.at(index).second;
+        if (!action) return;
         panel.reset();
-        try { panelItems.at(index).second(); }
+        try { action(); }
         catch (const std::exception& e) { status = e.what(); }
         redraw = true;
     };
@@ -3851,7 +4669,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
     auto toolbarCommand = [&](Button button, Viewport view, int bottomInset) {
         switch (button) {
         case Button::window: case Button::project: case Button::object:
-        case Button::physics: case Button::recording: togglePanel(button); break;
+        case Button::cameraLabel: case Button::physics: case Button::recording: togglePanel(button); break;
         case Button::zoomExtents: zoomExtents(view, bottomInset); break;
         case Button::save: requestSave(false); break;
         case Button::vertexEdit: toggleVertexMode(); break;
@@ -3865,9 +4683,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
             rotationAxis = button==Button::axisX ? 'x' : button==Button::axisY ? 'y' : 'z';
             transformPrompt(); break;
         case Button::left: case Button::right: navigator->branch(activeTree(), button == Button::right); break;
-        case Button::up: case Button::down: navigator->move(button == Button::up ? -1 : 1); break;
+        case Button::up: case Button::down:
+            if (navigator) navigator->move(button == Button::up ? -1 : 1);
+            else if (transformMenu) transformMenu->key(button == Button::up ? SDLK_UP : SDLK_DOWN, SDL_KMOD_NONE);
+            break;
         case Button::accept:
             if (navigator) chooseNode(false);
+            else if (transformMenu) confirmObjectChoice();
             else confirmTransform(true);
             break;
         case Button::cancel:
@@ -4062,7 +4884,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (command == "set_body") {
                     if (bodyEditor || run || scene.previewClip || pathPreview || transformMode)
                         throw std::runtime_error("Finish the current edit before setting physics");
+                    auto before = b;
                     b = BodySettings::read(input);
+                    if (!b.sensorOverride && b.body != "none") b.sensorOverride = before.sensorOverride;
+                    if (b.body == "dynamic") {
+                        if (!b.velocity) b.velocity = before.velocity;
+                        if (!b.angularVelocity) b.angularVelocity = before.angularVelocity;
+                    }
                     applyBody(node, b);
                     bodyBadgeNode = -1;
                 }
@@ -4074,9 +4902,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                        << "],\"friction\":" << b.effectiveFriction()
                        << ",\"bounce\":" << b.effectiveRestitution()
                        << ",\"density\":" << b.effectiveDensity()
+                       << ",\"sensor\":" << (b.isSensor() ? "true" : "false")
                        << ",\"local_push\":" << (b.localPush ? "true" : "false") << ",\"push\":[";
                 auto push = b.push.value_or(BodySettings::Vector{});
-                result << push[0] << ',' << push[1] << ',' << push[2] << "]}";
+                result << push[0] << ',' << push[1] << ',' << push[2] << ']';
+                auto vector = [&](const char* key, const std::optional<BodySettings::Vector>& value) {
+                    const auto v = value.value_or(BodySettings::Vector{});
+                    result << ",\"" << key << "\":[" << v[0] << ',' << v[1] << ',' << v[2] << ']';
+                };
+                vector("velocity", b.velocity);
+                vector("angular_velocity", b.angularVelocity);
+                result << '}';
                 return result.str();
             }
             if (bodyEditor)
@@ -4255,10 +5091,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     copy.find_first_of("\r\n\t") != std::string::npos ||
                     scene.materials.count(copy) || !scene.materials.count(name))
                     throw std::runtime_error("Use an existing material and an unused name");
-                auto material = scene.materials.at(name);
-                material.placedValues.clear();
-                material.placedDrivers.clear();
-                if (!material.shaderPath.empty()) material.shader = renderer.loadEffect(material.shaderPath);
+                auto material = copyMaterial(name);
                 history.record(scene.objects, -1, scene.materials);
                 scene.materials.emplace(copy, std::move(material));
                 redraw = true;
@@ -4426,7 +5259,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 std::array<float,3> size;
                 if (!(values >> kind >> size[0] >> size[1] >> size[2]))
                     throw std::runtime_error("Expected primitive and X Y Z dimensions");
-                insertNode(makePrimitive(scene, kind, selected, size));
+                addPrimitive(kind, size);
             } else if (command == "add_rectangle" || command == "add_mesh") {
                 auto object = command == "add_rectangle"
                     ? rectangleMesh(scene.cameras[frame], argument) : importMesh(argument);
@@ -4547,7 +5380,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 const auto clip = compose(camera.projection, compose(camera.view, world[selected]));
                 const auto point = pickMeshPoint(scene.objects[selected], clip, pixels, space.framebufferX(x), space.framebufferY(y),
                     float(space.pixelWidth)/width, float(space.pixelHeight)/height);
-                if (point && !meshSelection.insert(*point).second) meshSelection.erase(*point);
+                if (point) toggleVertex(*point);
                 redraw = true;
                 return;
             }
@@ -4922,8 +5755,62 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     }
                     if(event.type>=SDL_EVENT_KEY_DOWN && event.type<SDL_EVENT_USER) continue;
                 }
+                const auto& commands = panelCommands();
+                if (commands.empty() || event.type == SDL_EVENT_WINDOW_FOCUS_LOST) panelCommandPointer.cancel();
+                if (!commands.empty() && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                                          event.type == SDL_EVENT_MOUSE_MOTION)) {
+                    const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+                    const int x = pixelX(motion ? event.motion.x : event.button.x);
+                    const int y = pixelY(motion ? event.motion.y : event.button.y);
+                    std::optional<PanelAction> hit;
+                    for (int i=0; i<int(commands.size()); ++i)
+                        if (commandBounds(i,int(commands.size()),width,height).contains(x,y)) hit = commands[i].action;
+                    if (auto action = panelCommandPointer.update(event,hit)) {
+                        if (action->activate) {
+                            switch (action->target) {
+                            case PanelAction::pageUp: case PanelAction::pageDown: {
+                                const auto key = action->target == PanelAction::pageUp ? SDLK_PAGEUP : SDLK_PAGEDOWN;
+                                if (projectNotes) projectNotes->key(key); else consoleKey(key,SDL_KMOD_NONE);
+                                break;
+                            }
+                            case PanelAction::close: if (console.open) toggleConsole(); else toggleNotes(); break;
+                            case PanelAction::type: SDL_StartTextInput(window); break;
+                            case PanelAction::submit: consoleKey(SDLK_RETURN,SDL_KMOD_NONE); break;
+                            case PanelAction::recall: consoleKey(SDLK_UP,SDL_KMOD_NONE); break;
+                            case PanelAction::find: fileSearch = SDL_StartTextInput(window) && files.has_value(); break;
+                            case PanelAction::previous: case PanelAction::next: {
+                                const int direction = action->target == PanelAction::next ? 1 : -1;
+                                if (files) navigator->findNext(activeTree(),navigator->searchQuery(),navigator->current(),direction);
+                                else continueNodeSearch(direction);
+                                break;
+                            }
+                            case PanelAction::setRoot: case PanelAction::open:
+                                chooseWorkspaceItem(action->target == PanelAction::setRoot); break;
+                            }
+                            redraw = true;
+                        }
+                        continue;
+                    }
+                }
+                if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !renderView) previewPointer.cancel();
+                if (renderView && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                                   event.type == SDL_EVENT_MOUSE_MOTION)) {
+                    const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+                    const int x = pixelX(motion ? event.motion.x : event.button.x);
+                    const int y = pixelY(motion ? event.motion.y : event.button.y);
+                    std::optional<PreviewButton> hit;
+                    if (previewClose(width,height).contains(x,y)) hit = PreviewButton::close;
+                    else if (previewPlay(width,height).contains(x,y)) hit = PreviewButton::play;
+                    if (auto action = previewPointer.update(event,hit)) {
+                        if (action->activate) {
+                            if (action->target == PreviewButton::play) togglePlayback();
+                            else toggleRenderView();
+                        }
+                        continue;
+                    }
+                }
                 expireWheelGesture();
-                if (panel && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !controlsVisible() || !viewportBar(width,height).contains(*panel))) {
+                if (panel && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || (!controlsVisible() && !projectRunPanel()) || !viewportBar(width,height).contains(*panel))) {
                     panel.reset();
                     redraw = true;
                 }
@@ -4940,12 +5827,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                 if (panel && event.type == SDL_EVENT_KEY_DOWN) {
                     if (panel != Button::window) {
                         if (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT) {
-                            constexpr Button sections[]{Button::object, Button::physics, Button::recording, Button::project};
+                            constexpr Button sections[]{Button::object, Button::physics, Button::recording, Button::cameraLabel, Button::project};
+                            constexpr int sectionCount = int(std::size(sections));
                             int index = int(std::find(std::begin(sections), std::end(sections), *panel) - sections);
                             const auto bar = viewportBar(width,height);
                             do {
                                 const bool forward = (event.key.key == SDLK_RIGHT) != leftHanded;
-                                index = (index + (forward ? 1 : 3)) % 4;
+                                index = (index + (forward ? 1 : sectionCount-1)) % sectionCount;
                                 const auto bounds = bar.pullUpRow(sections[index],1,1,0);
                                 if (bar.contains(sections[index]) && bar.hit(bounds.x,0) == sections[index]) break;
                             } while (sections[index] != *panel);
@@ -4955,7 +5843,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         }
                         const int count = int(panelItems.size());
                         if (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN) {
-                            panelChoice = (panelChoice + (event.key.key == SDLK_UP ? count-1 : 1)) % count;
+                            const int direction = event.key.key == SDLK_UP ? count-1 : 1;
+                            for (int i = 0; i < count; ++i) {
+                                panelChoice = (panelChoice + direction) % count;
+                                if (panelItems[panelChoice].second) break;
+                            }
                             redraw = true;
                             continue;
                         }
@@ -5010,7 +5902,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         continue;
                     }
                 }
-                if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || !controlsVisible()) controlPointer.cancel();
+                if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || (!controlsVisible() && !projectRunPanel())) controlPointer.cancel();
                 if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                     event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                     const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
@@ -5029,6 +5921,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             if (samples != app.msaaSamples) setSamples(samples);
                         } else if (action->activate) {
                             switch(action->target) {
+                            case SettingControl::dimensions: openDimensions(); break;
+                            case SettingControl::timelineActions: openTimelineActions(); break;
                             case SettingControl::physics:
                                 try { openPhysics(); }
                                 catch (const std::exception& e) { status = e.what(); }
@@ -5037,6 +5931,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             case SettingControl::showPhysics: togglePreference(hidePhysics, physicsHiddenFile); break;
                             case SettingControl::handedness: togglePreference(leftHanded, handednessFile); break;
                             case SettingControl::labels: showControlLabels=!showControlLabels; break;
+                            case SettingControl::view: openViewMenu(); break;
                             case SettingControl::setup: gizmoSetup=true; break;
                             case SettingControl::back: gizmoSetup=false; break;
                             case SettingControl::move: case SettingControl::rotate: case SettingControl::scale: {
@@ -5130,10 +6025,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     auto chosen = scenePicker->input(event);
                     if (chosen) {
                         scenePicker.reset();
-                        if (!chosen->empty()) {
-                            if (isFbxFile(*chosen)) addFbx(*chosen, selected);
-                            else switchDocument({*chosen});
-                        }
+                        if (!chosen->empty() || pickerResult == videoDialog || pickerResult == saveAsDialog) postDialogResult(pickerResult, SDL_strdup(chosen->c_str()));
                     }
                     redraw = true;
                     continue;
@@ -5141,25 +6033,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 #endif
                 if (event.type==SDL_EVENT_KEY_DOWN && event.key.key==SDLK_F10 && !event.key.repeat &&
                     !inlineEdit && !navigator && !transformMenu && !transformMode && !projectNotes) {
-                    if (!projectScript) status="The project console requires LANGUAGE yaml or scheme";
-                    else {
-                        console.open=!console.open;
-                        if(console.open) {
-                            SDL_StartTextInput(window);
-                            if(run) { run->clearRuleInput(frame); run->release(frame); }
-                        }
-                        else SDL_StopTextInput(window);
-                    }
+                    toggleConsole();
                     redraw=true; continue;
                 }
                 if(console.open) {
                     if(event.type==SDL_EVENT_TEXT_INPUT) { console.append(event.text.text); redraw=true; continue; }
                     if(event.type==SDL_EVENT_KEY_DOWN && event.key.key!=SDLK_F8) {
-                        if(event.key.key==SDLK_ESCAPE) { console.open=false; SDL_StopTextInput(window); }
-                        else console.key(event.key.key,event.key.mod,[&](const std::string& source) {
-                            auto reply = projectScript->submit(source, run.get(), frame);
-                            return bitgui::ConsoleReply{std::move(reply.text), reply.incomplete};
-                        });
+                        if(event.key.key==SDLK_ESCAPE) toggleConsole();
+                        else consoleKey(event.key.key,event.key.mod);
                         redraw=true; continue;
                     }
                     if(event.type==SDL_EVENT_MOUSE_WHEEL) { console.scroll(event.wheel.y>0?1:-1); redraw=true;continue; }
@@ -5219,8 +6100,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     }
                 }
                 // A movie-row click will select its target again after HUD hit testing.
-                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-                    (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE))
+                if (!transformMenu && !inlineEdit && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                    (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)))
                     clearStripSelection();
                 if (projectNotes) {
                     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
@@ -5289,9 +6170,22 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     auto chosen = data ? fs::u8path(data) : fs::path{};
                     SDL_free(data);
 #if defined(__linux__) && !defined(__ANDROID__)
-                    if (event.user.code == scenePickerFallback) {
+                    if (event.user.code == scenePickerFallback || event.user.code == shaderPickerFallback || event.user.code == postprocessFallback ||
+                        event.user.code == imagePickerFallback) {
                         try {
-                            if (!scenePicker) scenePicker.emplace(window, workspaceRoot, true);
+                            if (scenePicker) break;
+                            std::vector<std::string> extensions;
+                            if (event.user.code == shaderPickerFallback || event.user.code == postprocessFallback) {
+                                pickerResult = event.user.code == postprocessFallback ? postprocessDialog : shaderDialog;
+                                extensions = {".shader"};
+                            } else if (event.user.code == imagePickerFallback) {
+                                pickerResult = imageDialog;
+                                extensions = {".png", ".jpg", ".jpeg", ".ppm"};
+                            } else {
+                                pickerResult = sceneDialog;
+                                extensions = {".toyfix", ".fbx"};
+                            }
+                            scenePicker.emplace(window, workspaceRoot, std::move(extensions));
                         } catch (const std::exception& error) { status = error.what(); }
                         redraw = true;
                         break;
@@ -5300,6 +6194,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     if (event.user.code == saveAsDialog) {
                         if (!choosingSceneSave) break;
                         choosingSceneSave = false;
+                        const bool resumeExport = std::exchange(exportAfterSave,false);
                         auto request = std::exchange(switchAfterSave, std::nullopt);
                         if (chosen.empty()) break;
                         try {
@@ -5311,7 +6206,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             save(fs::absolute(chosen).lexically_normal());
                             if (request) {
                                 finishSwitch(std::move(*request));
-                            }
+                            } else if (resumeExport) chooseMovieDestination();
                         } catch (const std::exception& error) { status = error.what(); }
                         redraw = true;
                         break;
@@ -5321,12 +6216,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         choosingVideo = false;
                         if (chosen.empty()) break;
                         try {
-                            if (untitled || sceneDirty()) throw std::runtime_error("Save the scene before exporting");
+                            if (movieNeedsSave()) throw std::runtime_error("Scene changed. Choose Export video again to save it.");
+#ifndef __ANDROID__
                             if (SDL_strcasecmp(chosen.extension().u8string().c_str(), ".mp4") != 0) {
                                 chosen += ".mp4";
                                 if (fs::exists(chosen))
                                     throw std::runtime_error("Choose the full .mp4 filename to confirm replacement");
                             }
+#endif
                             videoExport.start(path, chosen);
                             status = "Exporting animation";
                         } catch (const std::exception& error) {
@@ -5358,6 +6255,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             switchDocument({std::move(path)});
 #endif
                         }
+                    } else if (event.user.code == postprocessDialog) {
+                        try { setEffect(fs::absolute(path).lexically_normal()); }
+                        catch (const std::exception& error) { status = error.what(); redraw = true; }
                     } else if (event.user.code == shaderDialog) {
                         assign(path);
                     }
@@ -5368,7 +6268,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         navigator->append(activeTree(), event.text.text);
                         if (!files) rememberNodeSearch();
                         redraw = true;
-                    } else if (inlineEdit && inlineEdit->target == EditTarget::name && event.text.text) {
+                    } else if (inlineEdit && (inlineEdit->target == EditTarget::name || inlineEdit->target == EditTarget::clipName) && event.text.text) {
                         const std::string_view input(event.text.text);
                         if (input.find_first_of("\r\n\t") == std::string_view::npos) {
                             inlineEdit->text.insert(inlineEdit->caret, input);
@@ -5388,25 +6288,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     const auto key = event.key.key;
                     if (projectNotes) {
                         if (!event.key.repeat && (key == SDLK_F4 || key == SDLK_ESCAPE)) {
-                            projectNotes.reset();
-                            status.clear();
-                            redraw = true;
+                            toggleNotes();
                         } else if (projectNotes->key(key)) redraw = true;
                         break;
                     }
                     if (key == SDLK_F4 && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI))) {
                         if (!event.key.repeat && !navigator && !transformMenu && !inlineEdit && !transformMode &&
                             !SDL_GetMouseState(nullptr, nullptr)) {
-                            try {
-                                if (app.projectText.empty()) throw std::runtime_error("Set project_text in the scene SETTINGS section to show notes");
-                                if (!overlayFonts.hasFont()) throw std::runtime_error("Project notes require a BDF overlay font");
-                                projectNotes.emplace(readTextFile(app.projectText));
-                                if (run) run->clearRuleInput(frame);
-                                status = "Project notes | F4 or Esc to close";
-                            } catch (const std::exception& error) {
-                                status = error.what();
-                            }
-                            redraw = true;
+                            toggleNotes();
                         }
                         break;
                     }
@@ -5511,6 +6400,11 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         redraw = true;
                         break;
                     }
+                    if (key == SDLK_K && (event.key.mod & SDL_KMOD_SHIFT) &&
+                        !(event.key.mod & (SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI)) && showTimelineActions()) {
+                        if (!event.key.repeat) openTimelineActions();
+                        break;
+                    }
                     if(!interactive && !renderView && !inlineEdit && !transformMode && !navigator && !meshEdit) {
                         if (editStrip < 0 && stripSelection >= 0 && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
                             if (!event.key.repeat) openStrip(stripSelection);
@@ -5531,11 +6425,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                 } else if (key == SDLK_K || key == SDLK_E) {
                                     if (!event.key.repeat) editClipProperty(key==SDLK_K);
                                 } else if (key == SDLK_DELETE) {
-                                    auto keys=clip->keys;
-                                    if (keys.count(frame) && keys.at(frame).erase(activeProperty())) {
-                                        if (keys.at(frame).empty()) keys.erase(frame);
-                                        changeClipKeys(std::move(keys));
-                                    }
+                                    removePropertyKey();
                                 } else if (retiming)
                                     retimeProperty(frame,frame+(key==SDLK_LEFT?-1:1));
                             } catch (const std::exception& error) { status=error.what(); }
@@ -5564,34 +6454,32 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             moveStrip(stripSelection,key==SDLK_LEFT?-1:1);break;
                         }
                     }
+                    if (inlineEdit && inlineEdit->pad) {
+                        const auto action = inlineEdit->pad->key(key);
+                        if (!inlineEdit->components) numericPadAction(action);
+                        else finishComponentNumber(action);
+                        break;
+                    }
                     if (inlineEdit && inlineEdit->picker) {
                         if (key == SDLK_ESCAPE) {
                             inlineEdit->picker.reset();
                             status = "Tab color picker | Enter confirm | Esc cancel";
-                        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) confirmMaterialValue();
+                        } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) confirmPropertyValue();
                         else pickerAction(inlineEdit->picker->key(key));
                         redraw=true; break;
                     }
-                    if (inlineEdit && inlineEdit->components >= 3 && key == SDLK_TAB) {
+                    if (inlineEdit && inlineEdit->offersColorPicker() && key == SDLK_TAB) {
                         openColorPicker(); break;
                     }
                     if (inlineEdit) {
                         auto& text = inlineEdit->text;
                         auto& caret = inlineEdit->caret;
-                        if (inlineEdit->target == EditTarget::clipName && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
-                            char ch=0;
-                            if (key>=SDLK_A && key<=SDLK_Z)
-                                ch=static_cast<char>(((event.key.mod & SDL_KMOD_SHIFT)!=0) != ((event.key.mod & SDL_KMOD_CAPS)!=0) ? 'A'+key-SDLK_A : key);
-                            else if (key>=SDLK_0 && key<=SDLK_9) ch=static_cast<char>(key);
-                            else if (key==SDLK_MINUS) ch=(event.key.mod & SDL_KMOD_SHIFT) ? '_' : '-';
-                            if (ch) { text.insert(caret++,1,ch); redraw=true; break; }
-                        }
                         if (inlineEdit->target != EditTarget::name && inlineEdit->target != EditTarget::clipName) {
                             char digit = keyDigit(key);
                             if (key == SDLK_MINUS || key == SDLK_KP_MINUS) digit = '-';
-                            if (inlineEdit->target == EditTarget::materialValue || inlineEdit->target == EditTarget::uv) {
+                            if (inlineEdit->components) {
                                 if (key == SDLK_UP || key == SDLK_DOWN) {
-                                    if (!event.key.repeat && inlineEdit->target != EditTarget::uv) cycleMaterialProperty(key == SDLK_DOWN);
+                                    if (!event.key.repeat && inlineEdit->target == EditTarget::materialValue) cycleMaterialProperty(key == SDLK_DOWN);
                                     break;
                                 }
                                 if (key == SDLK_PERIOD || key == SDLK_KP_PERIOD || key == SDLK_KP_DECIMAL) digit = '.';
@@ -5617,22 +6505,10 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
                             if (!event.key.repeat) {
                                 if (inlineEdit->target == EditTarget::clipName) {
-                                    try { createClip(inlineEdit->text,inlineEdit->material); stopInlineEdit(); }
-                                    catch (const std::exception& error) { status=error.what(); redraw=true; }
+                                    confirmClipName();
                                 } else if (inlineEdit->target == EditTarget::name) confirmNameEdit();
-                                else if (inlineEdit->target == EditTarget::materialValue) confirmMaterialValue();
-                                else if (inlineEdit->target==EditTarget::uv) {
-                                    auto values=inlineEdit->text;
-                                    std::replace(values.begin(),values.end(),',',' ');
-                                    std::istringstream input(values);
-                                    input.imbue(std::locale::classic());
-                                    float u,v;
-                                    try {
-                                        if (!(input>>u>>v) || !(input>>std::ws).eof()) throw std::runtime_error("Enter U, V");
-                                        setUv(selected,uvCorner,u,v);
-                                        stopInlineEdit();
-                                    } catch (const std::exception& error) { status=error.what(); }
-                                } else confirmFrameEdit();
+                                else if (inlineEdit->components) applyComponentEdit();
+                                else confirmFrameEdit();
                             }
                         } else {
                             if (bitgui::editTextKey(text, caret, key))
@@ -5646,7 +6522,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         if (!event.key.repeat) editMaterialValue(*selectedMaterialKey);
                         break;
                     }
-                    if (editSelectedKey) {
+                    if (editSelectedKey && (key == SDLK_LSHIFT || key == SDLK_RSHIFT)) break;
+                    if (editSelectedKey && !meshEdit) {
                         if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
                             if (!event.key.repeat) {
                                 auto edit = std::move(editSelectedKey);
@@ -5658,10 +6535,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         clearKeyEditTarget();
                     }
                     if (key == SDLK_F1) {
-                        if (!event.key.repeat && !openHelp()) {
-                            status = "Could not open ToyFix help";
-                            redraw = true;
-                        }
+                        if (!event.key.repeat) showHelp();
                         break;
                     }
                     const auto shortcutMods = event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
@@ -5670,7 +6544,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             visualKeys = true;
                             objectKeys = false;
                             viewKeys.clear();
-                            status = "Viewport settings | F font, S snap, A antialiasing, G gizmos, L control labels, H handedness, B physics controls, P postprocessing";
+                            status = "Viewport settings | V view, F font, S snap, A antialiasing, G gizmos, L control labels, H handedness, B physics controls, P postprocessing";
                             redraw = true;
                         }
                         break;
@@ -5680,6 +6554,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         visualKeys = false;
                         status.clear();
                         redraw = true;
+                        if (key == SDLK_V && !shortcutMods && !interactive && !renderView) { openViewMenu(); break; }
                         if (key == SDLK_B && !shortcutMods) { togglePreference(hidePhysics, physicsHiddenFile); break; }
                         if (key == SDLK_H && !shortcutMods) { togglePreference(leftHanded, handednessFile); break; }
                         if (key == SDLK_L && !shortcutMods) { showControlLabels=!showControlLabels; break; }
@@ -5708,15 +6583,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             break;
                         }
                         if (key == SDLK_P && !shortcutMods) {
-                            try {
-                                if (!livePostprocess) {
-                                    if (app.postprocessShader.empty())
-                                        throw std::runtime_error("Set postprocess_shader in the scene SETTINGS section first");
-                                    renderer.setPostprocess(app.postprocessShader);
-                                }
-                                livePostprocess = !livePostprocess;
-                                status = livePostprocess ? "Postprocessing on" : "Postprocessing off";
-                            } catch (const std::exception& error) {
+                            try { toggleEffect(); }
+                            catch (const std::exception& error) {
                                 status = error.what();
                             }
                             break;
@@ -5804,33 +6672,15 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     }
                     if (!transformMode && key == SDLK_F12) {
                         if (!event.key.repeat && !shortcutMods) {
-                            scene.previewKey.reset();
-                            closeClip();
-                            renderView = !renderView;
-                            panning = orbiting = false;
-                            status = renderView ? "Render view | F12 or Esc to leave" : "";
-                            redraw = true;
+                            toggleRenderView();
                         } else if (!event.key.repeat && (shortcutMods & SDL_KMOD_SHIFT) &&
-                                   !(shortcutMods & ~SDL_KMOD_SHIFT) && !choosingVideo) {
-                            if (videoExport.running()) status = "An animation export is already running";
-                            else if (untitled || sceneDirty()) status = "Save the scene before exporting";
-                            else {
-                                static const SDL_DialogFileFilter filter[] = {{"MP4 video", "mp4"}};
-                                auto output = path;
-                                output.replace_extension(".mp4");
-                                const auto suggested = output.u8string();
-                                choosingVideo = true;
-                                static int videoCode = videoDialog;
-                                SDL_ShowSaveFileDialog(saveDialogResult, &videoCode, window, filter, 1, suggested.c_str());
-                            }
-                            redraw = true;
-                        }
+                                   !(shortcutMods & ~SDL_KMOD_SHIFT)) requestVideoExport();
                         break;
                     }
                     if (renderView) {
                         if (event.key.repeat && (key == SDLK_SPACE || key == SDLK_ESCAPE)) break;
                         switch (key) {
-                        case SDLK_ESCAPE: renderView = false; status.clear(); redraw = true; break;
+                        case SDLK_ESCAPE: toggleRenderView(); break;
                         case SDLK_SPACE: togglePlayback(); break;
                         case SDLK_LEFT: seek(frame - 1); break;
                         case SDLK_RIGHT: seek(frame + 1); break;
@@ -5872,7 +6722,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             objectKeys = visualKeys = false;
                             viewKeys.clear();
                             if (shortcutMods & SDL_KMOD_SHIFT) openNavigator(true);
-                            else chooseFile(window, false);
+                            else chooseFile(window, OpenFile::sceneOrFbx);
                         }
                         break;
                     }
@@ -5888,6 +6738,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         status.clear();
                         redraw = true;
                         if (key == SDLK_ESCAPE) break;
+                        if (key == SDLK_U && !shortcutMods) { openMaterialMenu(); break; }
                         if (key == SDLK_C && !shortcutMods && selected >= 0) {
                             showClips();
                             break;
@@ -5906,23 +6757,14 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             break;
                         }
                         if (key == SDLK_E && !shortcutMods) {
-                            if(selected<0 || !scene.materials.count(scene.objects[selected].material)) {
-                                status="Select a mesh with a material"; break;
-                            }
-                            const auto& material=scene.materials.at(scene.objects[selected].material);
-                            std::vector<bitgui::NumericHudMenu::Row> rows;
-                            for(const auto& entry:material.properties)
-                                if(!material.imageSlot(entry.first)) rows.emplace_back(entry.first);
-                            if(rows.empty()) { status="This material has no numeric properties"; break; }
-                            transformMenu.emplace(scene.objects[selected].material,std::move(rows),"Up/Down choose   Enter edit   Esc cancel");
-                            choiceMenu=ChoiceMenu::baseProperty; placingClip=false;
+                            openMaterialProperties();
                             break;
                         }
                         if (key == SDLK_T && !shortcutMods) { openTextureSlots(); break; }
                         if (key == SDLK_M && !shortcutMods) { openMaterialHud(); break; }
                         if (key == SDLK_A && !shortcutMods) {
                             if (selected >= 0 && !groupSelected && !scene.objects[selected].batches.empty())
-                                chooseFile(window, true);
+                                chooseFile(window, OpenFile::materialShader);
                             else status = "Select a mesh to assign a shader";
                             break;
                         }
@@ -5931,22 +6773,17 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                             break;
                         }
                         if (key == SDLK_S && !shortcutMods) {
-                            if (selected < 0 || groupSelected || scene.objects[selected].batches.empty()) {
-                                status = "Select a mesh for smoothing";
-                            } else {
-                                try {
-                                    auto before = scene.objects;
-                                    auto changed = scene.objects[selected];
-                                    const bool smooth = !changed.smoothShading.value_or(false);
-                                    changed.smoothShading = smooth;
-                                    renderer.prepareMesh(changed);
-                                    scene.objects[selected] = std::move(changed);
-                                    history.record(std::move(before));
-                                    status = smooth ? "Smooth shading" : "Flat shading";
-                                } catch (const std::exception& error) {
-                                    status = error.what();
-                                }
-                            }
+                            toggleSmoothShading();
+                            break;
+                        }
+                    }
+                    if (meshEdit && selected >= 0 && !transformMode && !shortcutMods) {
+                        if (key == SDLK_LEFTBRACKET || key == SDLK_RIGHTBRACKET) {
+                            stepVertex(key == SDLK_RIGHTBRACKET);
+                            break;
+                        }
+                        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                            if (!event.key.repeat && vertexOverlay.cursor) toggleVertex(*vertexOverlay.cursor);
                             break;
                         }
                     }
@@ -6041,36 +6878,16 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
 
                         const bool cancel = key == SDLK_ESCAPE;
                         if (viewKeys == "vre") {
-                            scene.inspectionCamera.clear();
                             viewKeys.clear();
-                            auto before = std::exchange(nav, Navigation{});
-                            if (!(before == nav)) history.recordView(std::move(before), nav);
-                            status.clear();
-                            redraw = true;
+                            resetViewport();
                             break;
                         }
-                        std::optional<Matrix> orientation;
-                        if (viewKeys == "vfr") orientation = identityMatrix;
-                        if (viewKeys == "vba") orientation = axisRotation(1, 180);
-                        if (viewKeys == "vto") orientation = axisRotation(0, 90);
-                        if (viewKeys == "vbo") orientation = axisRotation(0, -90);
-                        if (viewKeys == "vle") orientation = axisRotation(1, 90);
-                        if (viewKeys == "vri") orientation = axisRotation(1, -90);
+                        auto direction = std::find_if(std::begin(directions),std::end(directions),
+                            [&](const ViewDirection& d){ return viewKeys == d.keys; });
                         viewKeys.clear();
                         if (cancel) break;
-                        if (orientation) {
-                            auto before = nav;
-                            scene.inspectionCamera.clear();
-                            if (frameSelection(nav, false)) {
-                                nav.focus->framed = true;
-                                nav.viewOrientation = *orientation;
-                                nav.yaw = nav.pitch = nav.x = nav.y = 0;
-                                history.recordView(std::move(before), nav);
-                                status.clear();
-                            } else {
-                                status = "No geometry to frame";
-                            }
-                            redraw = true;
+                        if (direction != std::end(directions)) {
+                            alignView(direction->orientation);
                             break;
                         }
                     }
@@ -6081,15 +6898,7 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case SDLK_I:
                         if (!event.key.repeat && overlayFonts.hasFont() &&
                             !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT))) {
-                            placingClip=false;
-                            transformMenu.emplace("Transform steps", std::vector<bitgui::NumericHudMenu::Row>{
-                                {"Translation", transformSteps[0]},
-                                {"Rotation (degrees)", transformSteps[1]},
-                                {"Scaling", transformSteps[2]}
-                            });
-                            playing = scrubbing = panning = orbiting = false;
-                            status = "Transform steps | Up/Down choose, Enter save, Esc close";
-                            redraw = true;
+                            openSteps();
                         }
                         break;
                     case SDLK_SPACE:
@@ -6113,7 +6922,8 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                     case SDLK_END: seek(last); break;
                     case SDLK_C:
                         if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
-                            if (event.key.mod & SDL_KMOD_SHIFT) setCameraCut(frame, {});
+                            if (editStrip >= 0) status = "Return to the movie timeline to edit camera cuts";
+                            else if (event.key.mod & SDL_KMOD_SHIFT) setCameraCut(frame, {});
                             else cutToCurrentView();
                             redraw = true;
                         }
@@ -6142,31 +6952,29 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         }
                         break;
                     case SDLK_DELETE:
-                        if (!event.key.repeat && editStrip<0 && stripSelection>=0 && strips[stripSelection].source==StripSource::placed)
-                            removePlacement(strips[stripSelection].index);
-                        else if (!event.key.repeat && editStrip<0 && !previewSkin && stripSelection>=0 &&
-                                 strips[stripSelection].source==StripSource::skin) {
-                            history.record(scene.objects);
-                            scene.objects[strips[stripSelection].index].skinPlacement.reset();
-                            stripSelection=-1;
-                            redraw=true;
-                        } else if (!event.key.repeat) redraw |= changeSelectedKeys(true);
+                        if (event.key.repeat) break;
+                        if (editStrip<0 && stripSelection>=0 &&
+                            (strips[stripSelection].source==StripSource::placed || strips[stripSelection].source==StripSource::skin))
+                            removeSelectedPlacement();
+                        else if (scene.previewClip && !scene.previewClip->node.empty()) {
+                            try { removeClipPoseKey(localPoseKeyIndex()); }
+                            catch (const std::exception& error) { status=error.what(); }
+                        } else redraw |= changeSelectedKeys(true);
                         break;
                     case SDLK_O:
                         if (!event.key.repeat && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                             objectKeys = true;
                             status = selected >= 0 && secondarySelection.empty() && scene.objects[selected].isCamera()
-                                ? "Object | C camera clips" : hidePhysics ? "Object | C clips, M material, T textures, A shader, S smoothing, P restore Phong"
-                                : "Object | C clips, B physics, R ragdoll, L release, M material, T textures, A shader, S smoothing, P restore Phong";
+                                ? "Object | C camera clips" : hidePhysics ? "Object | U material menu, C clips, M assign, T textures, A shader, S smoothing, P restore Phong"
+                                : "Object | U material menu, C clips, B physics, R ragdoll, L release, M assign, T textures, A shader, S smoothing, P restore Phong";
                             redraw = true;
                         }
                         break;
                     case SDLK_A:
                         if (!event.key.repeat) {
                             if (meshEdit && selected >= 0) {
-                                for (const auto& entry : meshPoints(scene.objects[selected]))
-                                    meshSelection.insert(entry.first);
-                                redraw = true;
+                                if (shiftOnly) clearVertices();
+                                else if (!shortcutMods) selectAllVertices();
                             } else if (!shortcutMods && overlayFonts.hasFont()) {
                                 openAddMenu();
                             }
@@ -6213,20 +7021,41 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         }
                         break;
                     }
-                    if (inlineEdit && inlineEdit->target==EditTarget::uv) {
+                    if (inlineEdit && (inlineEdit->target == EditTarget::clipName || (inlineEdit->pad && !inlineEdit->components))) {
+                        if (event.button.button == SDL_BUTTON_LEFT) {
+                            const int x = pixelX(event.button.x), y = pixelY(event.button.y);
+                            if (inlineEdit->pad) numericPadAction(inlineEdit->pad->press(x,y,inlineEdit->padBounds));
+                            else if (inlineEdit->applyRow.contains(x,y)) confirmClipName();
+                            else if (inlineEdit->cancelRow.contains(x,y)) stopInlineEdit();
+                        }
+                        break;
+                    }
+                    if (inlineEdit && inlineEdit->target==EditTarget::uv && !inlineEdit->pad) {
                         auto tile=uvTile(width,height);
                         const int x=pixelX(event.button.x)-tile.x, y=pixelY(event.button.y)-tile.y;
                         if (event.button.button==SDL_BUTTON_LEFT && x>=0 && y>=0 && x<tile.width && y<tile.height) {
                             setUv(selected,uvCorner,(float(x)/tile.width-.05f)/.9f,(float(y)/tile.height-.05f)/.9f);
                             stopInlineEdit();
+                            break;
                         }
-                        break;
                     }
-                    if (inlineEdit && inlineEdit->components >= 3 && event.button.button == SDL_BUTTON_LEFT) {
+                    if (inlineEdit && inlineEdit->components && event.button.button == SDL_BUTTON_LEFT) {
                         const int x=pixelX(event.button.x), y=pixelY(event.button.y);
                         if (inlineEdit->picker) {
                             pickerAction(inlineEdit->picker->press(x,y,overlayFonts.active->font(),width,height));
-                        } else if (inlineEdit->pickerRow.contains(x,y)) openColorPicker();
+                        } else if (inlineEdit->pad) {
+                            finishComponentNumber(inlineEdit->pad->press(x,y,inlineEdit->padBounds));
+                        } else if (inlineEdit->applyRow.contains(x,y)) applyComponentEdit();
+                        else if (inlineEdit->cancelRow.contains(x,y)) stopInlineEdit();
+                        else if (inlineEdit->offersColorPicker() && inlineEdit->pickerRow.contains(x,y)) openColorPicker();
+                        else for (int i=0; i<inlineEdit->components; ++i) {
+                            if (!inlineEdit->componentRows[i].contains(x,y)) continue;
+                            if (auto value = readComponentValues()) {
+                                inlineEdit->padComponent=i;
+                                inlineEdit->pad.emplace(value->values[i]);
+                            }
+                            break;
+                        }
                         redraw=true; break;
                     }
                     if (recordHud && transformMenu && overlayFonts.hasFont() && event.button.button==SDL_BUTTON_LEFT) {
@@ -6245,7 +7074,9 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         event.button.button==SDL_BUTTON_LEFT) {
                         int x=pixelX(event.button.x), y=pixelY(event.button.y);
                         if (transformMenu->pick(x,y,overlayFonts.active->font(),width,height)) {
-                            if (event.button.clicks>=2) chooseClip(false,frame);
+                            const auto kind = clipChoices.at(transformMenu->choiceIndex()).kind;
+                            if (kind == ClipKind::create || kind == ClipKind::createMaterial || event.button.clicks >= 2)
+                                chooseClip(false,frame);
                             else { clipPress=std::make_pair(x,y); pressedClipRow=transformMenu->choiceIndex(); }
                         }
                         redraw=true; break;
@@ -6337,12 +7168,13 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                         }
                         if(!p.node.empty()) {
                             const auto& keys=scene.clips.at(p.clip).keys;
-                            for(size_t k=1;k<keys.size();++k) {
+                            for(size_t k=0;k<keys.size();++k) {
                                 int at=p.start+static_cast<int>(std::lround(keys[k].frame*scene.fps/1000));
-                                if(std::abs(x-scale.x(at))<=6) {clipKeyDrag=static_cast<int>(k);break;}
+                                if(std::abs(x-scale.x(at))<=6) {clipKeyDrag=static_cast<int>(k);seek(at);break;}
                             }
                         }
-                        seek(scale.frameAt(x)); scrubOffset=0; scrubbing=!clipKeyDrag; break;
+                        if (!clipKeyDrag) seek(scale.frameAt(x));
+                        scrubOffset=0; scrubbing=!clipKeyDrag; break;
                     }
                     if (previewSkin && y >= base+timelineHeight && y < bar) { scrub(x); scrubbing=true; break; }
                     if (y >= base+timelineHeight && y < bar) {
@@ -6617,12 +7449,12 @@ DocumentRequest preview(SDL_Window* window, Renderer& renderer, fs::path path, b
                                     auto eye = compose(camera.view, world[node - scene.objects.begin()]);
                                     if (vertexSnap && !dragOriginalKey)
                                         snapDrag.begin(scene, static_cast<size_t>(node - scene.objects.begin()),
-                                                       world, meshEdit ? &meshSelection : nullptr,
+                                                       world, meshEdit ? &vertexOverlay.selection : nullptr,
                                                        compose(dragProjection, camera.view),
                                                        view, dragStartX, dragStartY, rotationAxis, frame);
                                     if (meshEdit) {
                                         dragParentView = eye;
-                                        const auto center = meshSelectionCenter(*node, meshSelection);
+                                        const auto center = meshSelectionCenter(*node, vertexOverlay.selection);
                                         for (int row = 0; row < 3; ++row)
                                             for (int col = 0; col < 3; ++col)
                                                 eye[12 + row] += eye[col * 4 + row] * center[col];
@@ -6830,7 +7662,7 @@ DocumentRequest waitForScene(SDL_Window* window) {
     glClearColor(0.075f, 0.082f, 0.098f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     must(SDL_GL_SwapWindow(window));
-    chooseFile(window, false, false);
+    chooseFile(window, OpenFile::scene);
 #if defined(__linux__) && !defined(__ANDROID__)
     std::optional<LinuxScenePicker> picker;
     OverlayFonts fonts;
@@ -6862,7 +7694,7 @@ DocumentRequest waitForScene(SDL_Window* window) {
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             if (newSceneShortcut(event.key)) return newDocument();
             if (event.key.key == SDLK_O && !event.key.repeat &&
-                (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) chooseFile(window, false, false);
+                (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) chooseFile(window, OpenFile::scene);
             if (event.key.key == SDLK_F1 && !event.key.repeat) openHelp();
         }
         if (event.type == SDL_EVENT_DROP_FILE && event.drop.data)
@@ -6870,7 +7702,7 @@ DocumentRequest waitForScene(SDL_Window* window) {
 #if defined(__linux__) && !defined(__ANDROID__)
         if (event.type == SDL_EVENT_USER && event.user.code == scenePickerFallback) {
             try {
-                picker.emplace(window, fs::current_path(), false);
+                picker.emplace(window, fs::current_path(), std::vector<std::string>{".toyfix"});
             } catch (const std::exception& error) { showErrorBox(window, "Open scene", error.what()); }
         }
         const auto space = bitgui::DisplaySpace::fromWindow(window);
@@ -6908,8 +7740,7 @@ void renderFrames(SDL_Window* window, const Renderer& renderer) {
 #endif
     std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
     for (int frame = scene.renderRange.first; frame <= scene.renderRange.last; ++frame) {
-        renderer.draw(frame, {0, 0, width, height}, RenderPass::scene, {}, -1, 0, false,
-                      nullptr, 0, nullptr, {}, nullptr, nullptr, true, nullptr, nullptr, true);
+        renderer.drawMovieFrame(frame);
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("OpenGL frame capture failed");
         const size_t count = pixels.size() / 4;
@@ -6926,10 +7757,12 @@ void renderFrames(SDL_Window* window, const Renderer& renderer) {
 
 #ifdef __ANDROID__
 void androidDocumentResult(AndroidPicker mode,std::string path) {
-    if (path.empty() && mode!=AndroidPicker::save) return;
+    if (path.empty() && mode!=AndroidPicker::save && mode!=AndroidPicker::video) return;
     int event=sceneDialog;
-    if (mode==AndroidPicker::save) event=saveAsDialog;
+    if (mode==AndroidPicker::video) event=videoDialog;
+    else if (mode==AndroidPicker::save) event=saveAsDialog;
     else if (mode==AndroidPicker::image) event=imageDialog;
+    else if (mode==AndroidPicker::postprocess) event=postprocessDialog;
     else if (mode==AndroidPicker::shader) event=shaderDialog;
     postDialogResult(event,path.empty() ? nullptr : SDL_strdup(path.c_str()));
 }

@@ -71,11 +71,11 @@ TOOLS = {
         tool("set_follow_position", "Add target world displacement from the current frame to the node's authored motion. Pass null to clear. Save explicitly.",
              {"node": TEXT, "target": OPTIONAL_TEXT}),
         tool("get_body", "Inspect a mesh's effective rigid body settings.", {"name":TEXT}, read_only=True),
-        tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Optional properties use solver defaults when omitted.",
+        tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Starting velocity (units/s) and angular_velocity (radians/s) use world axes. Omit them to preserve existing motion.",
              {"name":TEXT,"body":{"type":"string","enum":["none","static","dynamic","kinematic","switchable"]},
               "shape":{"type":"string","enum":["box","sphere","capsule","cylinder","plane"]},"size":VECTOR3,
-              "friction":NUMBER,"bounce":NUMBER,"density":NUMBER,"push":VECTOR3,"local_push":{"type":"boolean"}},
-             optional=("friction","bounce","density","push","local_push")),
+              "friction":NUMBER,"bounce":NUMBER,"density":NUMBER,"push":VECTOR3,"velocity":VECTOR3,"angular_velocity":VECTOR3,"sensor":{"type":"boolean"},"local_push":{"type":"boolean"}},
+             optional=("friction","bounce","density","push","local_push","velocity","angular_velocity","sensor")),
         tool("add_spline", "Create and select an editor spline through ordered world-space control points.",
              {"name": TEXT, "points": {"type":"array","minItems":2,"items":VECTOR3}}),
         tool("bake_spline", "Place an editable one-key-per-frame pose clip on a target node over an inclusive absolute frame range.",
@@ -248,7 +248,10 @@ class ToyFix:
                     reply.unlink()
                     if "error" in response:
                         raise RuntimeError(response["error"])
-                    return {"window_id": window_id, **response["result"]}
+                    result = response["result"]
+                    if command == "get_corner_uv" and isinstance(result, list):
+                        result = {"uv": result}
+                    return {"window_id": window_id, **result}
                 if not directory.is_dir():
                     raise RuntimeError("The attached ToyFix window closed")
                 time.sleep(0.025)
@@ -338,6 +341,12 @@ class ToyFix:
                 fields.append(int(key in args))
                 if key in args:
                     fields.append(args[key])
+            if "sensor" in args:
+                fields.extend(["@sensor", int(args["sensor"])])
+            if "velocity" in args or "angular_velocity" in args:
+                fields.append("@motion")
+                for key in ("velocity", "angular_velocity"):
+                    fields.extend([int(key in args), *args.get(key, [])])
             return self.request(name, " ".join(map(str, fields)))
         if name == "add_spline":
             points=args["points"]

@@ -24,11 +24,12 @@ class BodyEditor {
     }
     Action pointer(int x, int y, bool down, bool up);
 
-    enum class Page { main, body, shape, size, properties, push };
-    enum class Field { sizeX, sizeY, sizeZ, friction, bounce, density, pushX, pushY, pushZ };
+    enum class Page { main, body, shape, size, properties, push, motion };
+    enum class Field { sizeX, sizeY, sizeZ, friction, bounce, density, pushX, pushY, pushZ, velocityX, velocityY, velocityZ, spinX, spinY, spinZ };
     struct Row {
         std::string label;
         std::optional<Field> field;
+        bool sensorToggle = false;
     };
     Page page = Page::main;
     size_t cursor = 0;

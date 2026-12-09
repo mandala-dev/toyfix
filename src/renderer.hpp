@@ -15,6 +15,11 @@ enum class RenderPass { scene, isolatedSkin, objectIds, vertexDepth };
 
 struct Viewport { int x, y, width, height; };
 
+struct VertexEditOverlay {
+    MeshSelection selection;
+    std::optional<unsigned> cursor;
+};
+
 struct SkinPoseOverride;
 
 class Renderer {
@@ -38,9 +43,9 @@ class Renderer {
     std::unique_ptr<ShaderEffect> postprocess;
 
     void setObjectId(GLint uniform, size_t node) const;
-    void setLights(const std::vector<Matrix>& poses, const Matrix& view) const;
+    void setLights(const std::vector<Matrix>& poses, const Matrix& view, int selected, const Light* lightPreview) const;
     void drawFocusSphere(const ViewFocus& focus, const Camera& camera, Viewport view) const;
-    void drawMeshOverlay(const Object& object, const MeshSelection& selection,
+    void drawMeshOverlay(const Object& object, const VertexEditOverlay& edit,
                          const Matrix& view, const Matrix& projection) const;
     void drawStageNodes(int frame, const std::vector<Matrix>& poses, const Camera& camera, Viewport view, bool picking,
                         int selected, const std::vector<std::pair<int, bool>>* secondary) const;
@@ -50,6 +55,7 @@ public:
     Scene scene;
 
     static int readObjectId(int x, int y);
+    void drawMovieFrame(int frame) const;
     void setPostprocess(const fs::path& path);
     int lightLimit() const { return supportedLights; }
     explicit Renderer(Scene loaded);
@@ -65,9 +71,9 @@ public:
               const std::vector<const InteractiveLook*>* runLooks = nullptr, int runFrame = 0,
               const std::vector<Matrix>* runLocalOffsets = nullptr,
               std::array<int, 2> drawableSize = {},
-              const MeshSelection* meshSelection = nullptr,
+              const VertexEditOverlay* meshOverlay = nullptr,
               const std::vector<std::pair<int, bool>>* secondarySelection = nullptr,
               bool exporting = false, const SkinPoseOverride* skinOverride = nullptr,
               const MaterialFrames* runMaterialFrames = nullptr,
-              bool applyPostprocess = false, bool renderInspectionView = false, bool showLocalAxes = true) const;
+              bool applyPostprocess = false, bool renderInspectionView = false, bool showLocalAxes = true, const Light* lightPreview = nullptr) const;
 };

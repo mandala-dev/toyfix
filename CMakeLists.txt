@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ToyFix VERSION 0.7 LANGUAGES C CXX)
+project(ToyFix VERSION 0.8 LANGUAGES C CXX)
 
 set(TOYFIX_SDL_SOURCE "" CACHE PATH "Optional path to an SDL3 source checkout")
 if(TOYFIX_SDL_SOURCE)
@@ -25,9 +25,10 @@ foreach(component IN ITEMS LinearMath BulletCollision BulletDynamics)
 endforeach()
 
 if(ANDROID)
-    add_library(toyfix SHARED src/android_documents.cpp)
+    add_library(toyfix SHARED src/android_documents.cpp src/android_video_export.cpp)
+    target_link_libraries(toyfix PRIVATE mediandk android EGL)
 else()
-    add_executable(toyfix)
+    add_executable(toyfix src/video_export.cpp)
 endif()
 target_sources(toyfix PRIVATE
     src/main.cpp
@@ -62,8 +63,7 @@ target_sources(toyfix PRIVATE
     src/skin.cpp
     src/shader_effect.cpp
     src/timeline.cpp
-    src/viewport_camera.cpp
-    src/video_export.cpp)
+    src/viewport_camera.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(toyfix PRIVATE src/linux_scene_picker.cpp)
 endif()

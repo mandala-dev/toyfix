@@ -3,18 +3,11 @@
 #include <cmath>
 #include <stdexcept>
 
-Object makePrimitive(const Scene& scene, std::string_view kind, int parent, const std::array<float,3>& size) {
+Batch primitiveGeometry(std::string_view kind, const std::array<float,3>& size) {
     if (std::find(primitiveNames.begin(), primitiveNames.end(), kind) == primitiveNames.end())
         throw std::runtime_error("Unknown primitive");
     for (float v : size) if (!std::isfinite(v) || v < .0001f || v > 10000)
         throw std::runtime_error("Primitive dimensions must be between 0.0001 and 10000");
-    Object object;
-    object.parent = parent;
-    object.name = kind;
-    for (int i = 2; std::any_of(scene.objects.begin(), scene.objects.end(),
-         [&](const Object& node) { return node.matchesSidecarName(object.name); }); ++i)
-        object.name = std::string(kind) + "_" + std::to_string(i);
-    object.poses.push_back(identityMatrix);
     Batch batch{};
     batch.color = {.8f,.8f,.8f};
     std::vector<std::array<float,3>> points;
@@ -78,6 +71,17 @@ Object makePrimitive(const Scene& scene, std::string_view kind, int parent, cons
             else face({center,j,i});
         }
     }
-    object.batches.push_back(std::move(batch));
+    return batch;
+}
+
+Object makePrimitive(const Scene& scene, std::string_view kind, int parent, const std::array<float,3>& size) {
+    Object object;
+    object.parent = parent;
+    object.name = kind;
+    for (int i = 2; std::any_of(scene.objects.begin(), scene.objects.end(),
+         [&](const Object& node) { return node.matchesSidecarName(object.name); }); ++i)
+        object.name = std::string(kind) + "_" + std::to_string(i);
+    object.poses.push_back(identityMatrix);
+    object.batches.push_back(primitiveGeometry(kind, size));
     return object;
 }

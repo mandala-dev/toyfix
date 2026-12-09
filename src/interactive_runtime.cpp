@@ -73,8 +73,9 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
         generated=int(i);
     }
     if (!spec.physics.empty() || generated>=0) {
-        activeEngine = engineOverride.value_or(spec.physics.empty() && generated>=0?PhysicsEngine::bullet3:spec.physicsEngine);
+        activeEngine = spec.effectiveEngine(engineOverride, generated >= 0);
         physics = std::make_unique<InteractivePhysics>(*activeEngine, looks.size(), spec.physicsSpeed);
+        hasSensors = std::any_of(spec.physics.begin(), spec.physics.end(), [](const auto& entry) { return entry.second.isSensor(); });
         colliderAncestors = spec.addBodies(*physics,renderer.scene,frame);
     }
     lookAt = spec.orderedLookAt(renderer.scene);
@@ -456,7 +457,7 @@ int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& pat
                      std::optional<PhysicsEngine> engine, const std::string& name, int triggerFrame) {
     const auto& scene = renderer.scene;
     auto spec = InteractiveSpec::load(fs::path(path) += ".inter");
-    spec.applyBodyEdits(scene);
+    spec.applySceneEdits(scene);
     InteractiveRun simulation(renderer, path, spec, 0, engine, false);
     if (!simulation.hasRagdoll()) throw std::runtime_error("The scene needs a ragdoll binding");
     const auto rig = std::find_if(movie.objects.begin(), movie.objects.end(), [&](const Object& o) {

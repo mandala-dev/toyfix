@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 
+bool VideoExport::running() const { return process != nullptr; }
+
 void VideoExport::start(const std::filesystem::path& scene, const std::filesystem::path& output) {
     if (running()) throw std::runtime_error("An animation export is already running");
     const char* base = SDL_GetBasePath();

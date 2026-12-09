@@ -18,7 +18,11 @@ void ProjectSettings::read(std::istream& in, const fs::path& directory) {
         std::string key;
         if (!(row >> key)) continue;
         if (key == "vertex_snap") row >> vertexSnap;
-        else if (key == "msaa_samples") {
+        else if (key == "physics_speed") {
+            double speed;
+            if (!(row >> speed) || !(speed > 0 && speed <= 1)) throw std::runtime_error("Invalid physics_speed");
+            physicsSpeed = speed;
+        } else if (key == "msaa_samples") {
             if (!(row >> msaaSamples) || msaaSamples < 0) throw std::runtime_error("Invalid msaa_samples");
         } else if (key == "window") {
             auto& rect = bounds.emplace();
@@ -37,6 +41,7 @@ void ProjectSettings::read(std::istream& in, const fs::path& directory) {
 
 void ProjectSettings::write(std::ostream& out, const fs::path& directory) const {
     out << "SETTINGS 1\nvertex_snap " << vertexSnap << "\nmsaa_samples " << msaaSamples << '\n';
+    if (physicsSpeed) out << "physics_speed " << *physicsSpeed << '\n';
     if (bounds) out << "window " << bounds->x << ' ' << bounds->y << ' ' << bounds->w << ' ' << bounds->h << '\n';
     auto asset = [&](const char* key,const fs::path& file) {
         if (file.empty()) return;

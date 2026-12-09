@@ -21,11 +21,11 @@ struct PhysicsCollider : BodySettings {
 
     std::optional<Box> extraBox;
     std::optional<Joint> joint;
-    std::optional<Vector> velocity, spin, linearFactor, angularFactor;
+    std::optional<Vector> spin, linearFactor, angularFactor;
     std::optional<Vector> resetBounds;
     std::optional<float> ccdRadius;
     std::optional<unsigned> layers;
-    bool sensor = false;
+
 
 };
 

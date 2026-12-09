@@ -46,12 +46,15 @@ struct InteractiveSpec {
     bool explicitPhysicsEngine = false;
     double physicsSpeed = 1.0;
     PhysicsEngine physicsEngine = PhysicsEngine::qu3e;
+    PhysicsEngine effectiveEngine(std::optional<PhysicsEngine> overrideEngine, bool generatedRagdoll) const {
+        return overrideEngine.value_or(generatedRagdoll && physics.empty() ? PhysicsEngine::bullet3 : physicsEngine);
+    }
     std::map<std::string, Click> clicks, releases;
 
     std::vector<std::pair<size_t,size_t>> orderedLookAt(const Scene& scene) const;
     const PhysicsCollider* colliderFor(const Object& node) const;
     std::set<size_t> addBodies(InteractivePhysics& simulation, const Scene& scene, int frame) const;
-    void applyBodyEdits(const Scene& scene);
+    void applySceneEdits(const Scene& scene);
 
     // The scene sidecar uses a deliberately small YAML schema of block
     // mappings and plain scalars. Mapping order defines the channel order.

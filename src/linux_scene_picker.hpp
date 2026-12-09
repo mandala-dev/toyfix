@@ -6,15 +6,16 @@
 
 class LinuxScenePicker {
     using Path = std::filesystem::path;
-    enum class Action { path, project, home, volumes, entry };
+    enum class Action { path, project, home, volumes, entry, save };
     struct Row {
         std::string label;
         Path path;
         Action action;
     };
     SDL_Window *window;
-    Path project, folder;
-    bool allowFbx, editing = false;
+    Path project, folder, suggested;
+    std::vector<std::string> extensions;
+    bool editing = false;
     size_t caret = 0;
     std::string text, message;
     bitgui::TreeNavigator tree;
@@ -24,7 +25,7 @@ class LinuxScenePicker {
     bool accepts(const Path &path) const;
 
   public:
-    LinuxScenePicker(SDL_Window *window, Path project, bool allowFbx);
+    LinuxScenePicker(SDL_Window *window, Path project, std::vector<std::string> extensions, Path saveName = {});
     ~LinuxScenePicker();
     static bool handles(const SDL_Event &event);
     void draw(bitgui::Canvas &canvas, int width, int height);

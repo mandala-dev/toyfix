@@ -7,6 +7,7 @@
 #include <optional>
 
 struct ProjectSettings {
+    std::optional<double> physicsSpeed; // Unset inherits the interaction file.
     bool vertexSnap = false;
     int msaaSamples = 4;
     std::optional<SDL_Rect> bounds;

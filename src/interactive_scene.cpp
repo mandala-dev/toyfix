@@ -184,6 +184,7 @@ InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs:
                 else if (key == "linear_factor" && !collider.linearFactor) collider.linearFactor = vector(0, 1);
                 else if (key == "angular_factor" && !collider.angularFactor) collider.angularFactor = vector(0, 1);
                 else if (key == "reset_bounds" && !collider.resetBounds) collider.resetBounds = vector(.001f, 1000);
+                else if (key == "angular_velocity" && !collider.angularVelocity) collider.angularVelocity = vector(-100, 100);
                 else if (key == "velocity" && !collider.velocity) collider.velocity = vector(-100, 100);
                 else if ((key == "push" || key == "push_local") && !collider.push) {
                     collider.push = vector(-100, 100);
@@ -205,8 +206,8 @@ InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs:
                     unsigned bits;
                     if (!(input >> bits) || bits == 0 || bits > 32767) fail();
                     collider.layers = bits;
-                } else if (key == "sensor" && !collider.sensor && value == "true") {
-                    collider.sensor = true;
+                } else if (key == "sensor" && !collider.sensorOverride && value == "true") {
+                    collider.sensorOverride = true;
                     continue;
                 } else fail();
                 if (!(input >> std::ws).eof()) fail();
@@ -321,7 +322,8 @@ std::vector<std::pair<size_t,size_t>> InteractiveSpec::orderedLookAt(const Scene
     return ordered;
 }
 
-void InteractiveSpec::applyBodyEdits(const Scene &scene) {
+void InteractiveSpec::applySceneEdits(const Scene &scene) {
+    if (scene.settings.physicsSpeed) physicsSpeed = *scene.settings.physicsSpeed;
     bool firstBodies = physics.empty();
     for (const auto &node : scene.objects) {
         if (!node.physics)
@@ -335,7 +337,14 @@ void InteractiveSpec::applyBodyEdits(const Scene &scene) {
         } else {
             if (at == physics.end())
                 at = physics.try_emplace(node.bindingName()).first;
-            static_cast<BodySettings &>(at->second) = *node.physics;
+            // A body saved before starting motion was editable inherits the project declaration.
+            auto settings = *node.physics;
+            if (!settings.sensorOverride) settings.sensorOverride = at->second.sensorOverride;
+            if (settings.body == "dynamic") {
+                if (!settings.velocity) settings.velocity = at->second.velocity;
+                if (!settings.angularVelocity) settings.angularVelocity = at->second.angularVelocity;
+            }
+            static_cast<BodySettings &>(at->second) = std::move(settings);
         }
     }
     if (firstBodies && !physics.empty() && !explicitPhysicsEngine)

@@ -242,7 +242,7 @@ std::unique_ptr<InteractiveRagdoll> InteractiveRagdoll::load(
         const auto collider = colliders.find(surface);
         const auto object = std::find_if(scene.objects.begin(), scene.objects.end(),
             [&](const Object& node) { return node.matchesSidecarName(surface); });
-        if (collider == colliders.end() || collider->second.sensor || object == scene.objects.end()) fail();
+        if (collider == colliders.end() || collider->second.isSensor() || object == scene.objects.end()) fail();
         state->impactNode = static_cast<int>(object - scene.objects.begin());
     }
     return std::unique_ptr<InteractiveRagdoll>(new InteractiveRagdoll(std::move(state)));

@@ -311,12 +311,12 @@ void Renderer::setPostprocess(const fs::path& path) {
     postprocess = path.empty() ? nullptr : std::make_unique<ShaderEffect>(gl, scene, path, true);
 }
 
-void Renderer::setLights(const std::vector<Matrix>& poses, const Matrix& view) const {
+void Renderer::setLights(const std::vector<Matrix>& poses, const Matrix& view, int selected, const Light* lightPreview) const {
     gl.use(phong);
     int count = 0;
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         if (!scene.objects[i].light) continue;
-        const auto& light = *scene.objects[i].light;
+        const auto& light = lightPreview && int(i) == selected ? *lightPreview : *scene.objects[i].light;
         const auto eye = compose(view, poses[i]);
         auto location = [&](const char* name) {
             return gl.uniform(phong, (std::string(name) + "[" + std::to_string(count) + "]").c_str());
@@ -363,7 +363,7 @@ void Renderer::drawFocusSphere(const ViewFocus& focus, const Camera& camera, Vie
     gl.clearLayout();
 }
 
-void Renderer::drawMeshOverlay(const Object& object, const MeshSelection& selection,
+void Renderer::drawMeshOverlay(const Object& object, const VertexEditOverlay& edit,
                      const Matrix& view, const Matrix& projection) const {
     std::vector<MeshPoint> edges, points, activePoints;
     for (const auto& batch : object.batches)
@@ -375,8 +375,11 @@ void Renderer::drawMeshOverlay(const Object& object, const MeshSelection& select
                 edges.push_back({b[0], b[1], b[2]});
             }
         });
-    for (const auto& [id, point] : meshPoints(object))
-        (selection.count(id) ? activePoints : points).push_back(point);
+    std::optional<MeshPoint> cursorPoint;
+    for (const auto& [id, point] : meshPoints(object)) {
+        (edit.selection.count(id) ? activePoints : points).push_back(point);
+        if (edit.cursor == id) cursorPoint = point;
+    }
     gl.use(flat);
     flatTransform.set(gl, view.data(), projection.data());
     glDepthMask(GL_FALSE);
@@ -395,6 +398,16 @@ void Renderer::drawMeshOverlay(const Object& object, const MeshSelection& select
     draw(GL_POINTS, points, .34f, .88f, .94f);
     gl.setFloat(gl.uniform(flat, "toyfixPointSize"), 8);
     draw(GL_POINTS, activePoints, 1, .65f, .20f);
+    if (cursorPoint) {
+        // Keyboard traversal also reaches vertices on the far side of the mesh.
+        const std::array<MeshPoint,1> marker{*cursorPoint};
+        glDepthFunc(GL_ALWAYS);
+        gl.setFloat(gl.uniform(flat, "toyfixPointSize"), 12);
+        draw(GL_POINTS, marker, 1, 1, 1);
+        gl.setFloat(gl.uniform(flat, "toyfixPointSize"), 8);
+        if (edit.selection.count(*edit.cursor)) draw(GL_POINTS, marker, 1, .65f, .20f);
+        else draw(GL_POINTS, marker, .34f, .88f, .94f);
+    }
     gl.setFloat(gl.uniform(flat, "toyfixPointSize"), 1);
     glDepthRangef(0, 1);
     glDepthFunc(GL_LESS);
@@ -607,15 +620,20 @@ void Renderer::drawStageNodes(int frame, const std::vector<Matrix>& poses, const
     gl.clearLayout();
 }
 
+void Renderer::drawMovieFrame(int frame) const {
+    draw(frame,{0,0,scene.width,scene.height},RenderPass::scene,{},-1,0,false,
+         nullptr,0,nullptr,{},nullptr,nullptr,true,nullptr,nullptr,true);
+}
+
 void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation& nav,
           int selected, int previewBar, bool groupSelected,
           const std::vector<const InteractiveLook*>* runLooks, int runFrame,
           const std::vector<Matrix>* runLocalOffsets,
           std::array<int, 2> drawableSize,
-          const MeshSelection* meshSelection,
+          const VertexEditOverlay* meshOverlay,
           const std::vector<std::pair<int, bool>>* secondarySelection,
           bool exporting, const SkinPoseOverride* skinOverride,
-          const MaterialFrames* runMaterialFrames, bool applyPostprocess, bool renderInspectionView, bool showLocalAxes) const {
+          const MaterialFrames* runMaterialFrames, bool applyPostprocess, bool renderInspectionView, bool showLocalAxes, const Light* lightPreview) const {
     const bool picking = pass == RenderPass::objectIds || pass == RenderPass::vertexDepth;
     auto visible = [&](size_t i) { return pass != RenderPass::isolatedSkin || (skinOverride && skinOverride->node == i); };
     const bool depthPicking = pass == RenderPass::vertexDepth;
@@ -645,12 +663,12 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     const auto poses = scene.worldPoses(frame, runLocalOffsets);
     const auto camera = exporting && !renderInspectionView ? scene.renderCamera(frame, poses) :
         previewCamera(scene, frame, nav, static_cast<float>(view.width) / view.height, &poses);
-    if (!picking) setLights(poses, camera.view);
+    if (!picking) setLights(poses, camera.view, selected, lightPreview);
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         const auto& object = scene.objects[i];
         if (!object.skin || !visible(i)) continue;
         // Edit and depth-pick the same bind vertices used by the point overlay.
-        if (static_cast<int>(i) == selected && (meshSelection || depthPicking)) {
+        if (static_cast<int>(i) == selected && (meshOverlay || depthPicking)) {
             for (const auto& batch : object.batches) {
                 if (!batch.skinVertices) continue;
                 const auto& vertices = *batch.skinVertices;
@@ -738,7 +756,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
         multisample.preparePostprocess();
         postprocess->applyPostprocess(frame, view.x, view.y, view.width, view.height);
     }
-    if (!picking && !meshSelection && selected >= 0 && selected < static_cast<int>(scene.objects.size())) {
+    if (!picking && !meshOverlay && selected >= 0 && selected < static_cast<int>(scene.objects.size())) {
         gl.use(flat);
         struct Outline { bool active, group; };
         std::vector<std::optional<Outline>> outlines(scene.objects.size());
@@ -808,8 +826,8 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     gl.clearLayout();
     if (!depthPicking && !exporting && !runLocalOffsets && (picking || previewBar > 0))
         drawStageNodes(frame, poses, camera, view, picking, selected, secondarySelection);
-    if (!picking && meshSelection && selected >= 0)
-        drawMeshOverlay(scene.objects[selected], *meshSelection,
+    if (!picking && meshOverlay && selected >= 0)
+        drawMeshOverlay(scene.objects[selected], *meshOverlay,
                         compose(camera.view, poses[selected]), camera.projection);
     if (!picking && previewBar > 0) {
         const auto [width, height] = drawableSize;

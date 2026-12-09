@@ -55,7 +55,7 @@ InteractiveRules::InteractiveRules(const InteractiveSpec& spec, InteractivePhysi
     }
     BodyLookup body = [&](const std::string& name, std::string_view kind) {
         auto it = spec.physics.find(name);
-        if (it == spec.physics.end() || (kind == "sensor" && !it->second.sensor) ||
+        if (it == spec.physics.end() || (kind == "sensor" && !it->second.isSensor()) ||
             (kind != "sensor" && !kind.empty() && it->second.body != kind))
             throw std::runtime_error("Wrong collider type or unknown collider: " + name);
         return findNode(name, false);

@@ -53,6 +53,8 @@ float BodyEditor::value(Field f) const {
         return draft.effectiveRestitution();
     if (f == Field::density)
         return draft.effectiveDensity();
+    if (f >= Field::spinX) return draft.angularVelocity.value_or(V{})[int(f) - int(Field::spinX)];
+    if (f >= Field::velocityX) return draft.velocity.value_or(V{})[int(f) - int(Field::velocityX)];
     return draft.push.value_or(V{})[int(f) - int(Field::pushX)];
 }
 void BodyEditor::set(Field f, float v) {
@@ -65,7 +67,13 @@ void BodyEditor::set(Field f, float v) {
         draft.restitution = v;
     else if (f == Field::density)
         draft.density = v;
-    else {
+    else if (f >= Field::velocityX) {
+        const bool spin = f >= Field::spinX;
+        auto& motion = spin ? draft.angularVelocity : draft.velocity;
+        auto vector = motion.value_or(V{});
+        vector[int(f) - int(spin ? Field::spinX : Field::velocityX)] = v;
+        motion = vector; // An explicit zero overrides an inherited launch.
+    } else {
         auto vec = draft.push.value_or(V{});
         vec[int(f) - int(Field::pushX)] = v;
         draft.push = vec == V{} ? std::optional<V>{} : std::optional<V>{vec};
@@ -94,6 +102,8 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
             row("Properties");
             if (draft.body == "dynamic" || draft.body == "switchable")
                 row("Push");
+            if (draft.body == "dynamic") row("Starting motion");
+            if (draft.supportsSensor()) r.push_back({draft.isSensor() ? "Sensor   On" : "Sensor   Off", {}, true});
         }
         break;
     case Page::body:
@@ -121,6 +131,15 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
         field("Density", Field::density);
         row("Back");
         break;
+    case Page::motion:
+        field("Velocity X", Field::velocityX);
+        field("Velocity Y", Field::velocityY);
+        field("Velocity Z", Field::velocityZ);
+        field("Spin X", Field::spinX);
+        field("Spin Y", Field::spinY);
+        field("Spin Z", Field::spinZ);
+        row("Back");
+        break;
     case Page::push:
         field("X", Field::pushX);
         field("Y", Field::pushY);
@@ -140,6 +159,11 @@ BodyEditor::Action BodyEditor::activate() {
         show(Page::main);
     else if (page == Page::body) {
         draft.body = bodies[cursor];
+        if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
+        if (draft.body != "dynamic") {
+            draft.velocity.reset();
+            draft.angularVelocity.reset();
+        }
         if (draft.body == "static" || draft.body == "kinematic")
             draft.push.reset();
         show(Page::main);
@@ -147,6 +171,7 @@ BodyEditor::Action BodyEditor::activate() {
         auto s = Shape(cursor);
         if (s != draft.shape) {
             draft.shape = s;
+            if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
             fitShape();
         }
         show(Page::main);
@@ -159,6 +184,10 @@ BodyEditor::Action BodyEditor::activate() {
             show(Page::size);
         else if (r.label == "Properties")
             show(Page::properties);
+        else if (r.sensorToggle)
+            draft.sensorOverride = !draft.isSensor();
+        else if (r.label == "Starting motion")
+            show(Page::motion);
         else
             show(Page::push);
     } else if (page == Page::size)
@@ -378,8 +407,15 @@ void BodyEditor::draw(bitgui::Canvas &c) {
         bitgui::HudControl(rowBox(0)).button(c, pad->value());
         pad->draw(c, keypad);
     } else
-        for (size_t i = 0; i < r.size(); ++i)
-            bitgui::HudControl(rowBox(int(i))).choice(c, r[i].label, i == cursor, r[i].label == "Back");
+        for (size_t i = 0; i < r.size(); ++i) {
+            const auto bounds = rowBox(int(i));
+            bitgui::HudControl(bounds).choice(c, r[i].label, i == cursor, r[i].label == "Back");
+            if (r[i].sensorToggle)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"Detect overlaps and let bodies pass through");
+            if (page == Page::motion && r[i].field)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,*r[i].field >= Field::spinX ?
+                    "Initial rotation about a world axis (radians/s)" : "Initial world velocity (units/s)");
+        }
     if (!error.empty())
         bitgui::drawCalloutColumn(c, {error}, view.width, view.height, 0, bitgui::CalloutAnchor::center,
                                   view.width - 8);

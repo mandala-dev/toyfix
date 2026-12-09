@@ -57,6 +57,7 @@ class InteractiveRun {
     bool advanceClips(int frame = 0);
 
 public:
+    bool hasSensors = false;
     InteractiveTimers scriptTimers;
     std::vector<const InteractiveLook*> looks;
     std::vector<Matrix> localOffsets;

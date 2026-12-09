@@ -71,3 +71,37 @@ Record an Interactive take, then direct the camera in Edit mode
 
 TBD
 - Consider an optional Reduce Keys command for simplifying baked pose clips.
+- Add Axis locks to Physics > Body settings for Bullet3 dynamic bodies.
+  Give Move and Rotate separate X/Y/Z toggles in world space. Show the
+  Bullet3 requirement on other engines. Preserve any authored fractional
+  factors on untouched axes. Test a launched crate with Move Z and Rotate
+  X/Y locked, then unlock Move Z and restart to check travel in depth.
+- Add a read-only Object > Behavior inspector for the selected node. Show
+  incoming triggers and outgoing actions that ToyFix can identify from project
+  declarations. For Scheme handlers, show the registered event. Verify in the
+  inspection-gate demo that selecting either the sensor or the barrier explains
+  the declared connection between them.
+- Add Resolution under Project > Movie settings. Show and edit width and height
+  in pixels using the keyboard or keypad. Update Render View framing when the
+  aspect ratio changes. Switch a 1280 x 720 shot to 720 x 1280, check an object
+  near the frame edge, and verify the exported movie matches the preview and
+  requested dimensions.
+- Add Frame rate under Project > Movie settings, editable by keyboard, mouse
+  and touch. Keep timeline keys and camera cuts on their authored frames.
+  Switch from 24 to 30 fps and verify in playback and export that a cut at
+  frame 49 moves from 2 seconds to 1.6 seconds after the start of frame 1.
+- Show a driven material's hinge and clip in the material inspector. Include
+  the hinge angle endpoints and support older projects that map to scene frames.
+  Check Ocean, Floodgate and OceanResponse in physics tutorial lesson 5.
+- Summarize authored advanced collider settings in the body editor: offset
+  box, reset bounds, continuous-collision radius and collision layers. Show
+  values and units before deciding which settings need interactive editing.
+- Prototype joint authoring with one hinge. Select the bodies, place and move
+  the anchor in the viewport, adjust the axis and limits, and test the swing.
+  Evaluate ball, slider and fixed joints after the hinge workflow is usable.
+- After the Behavior inspector, try a small When → Do editor for tap → play
+  clip and contact → release body. Reuse existing release cues where they fit.
+  Keep arbitrary conditions and Scheme handlers in project source.
+- Review material and shader inspection with a multipass example. Make the
+  assigned shader, texture channels and Interactive look choices discoverable
+  alongside the material controls. Keep GLSL and pass definitions in files.

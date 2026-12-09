@@ -21,7 +21,8 @@ bool projectExists(const std::filesystem::path &);
 void copyProjectFile(const std::filesystem::path &, const std::filesystem::path &);
 void writeAndroidDocument(const std::filesystem::path &destination, const std::filesystem::path &staged);
 void removeAndroidDocument(const std::filesystem::path &);
-enum class AndroidPicker { scene, sceneOrFbx, folder, save, shader, image, fbx };
+enum class AndroidPicker { scene, sceneOrFbx, folder, save, shader, image, fbx, video, postprocess };
+bool showAndroidHelp();
 void pickAndroidDocument(AndroidPicker, const std::filesystem::path &suggested = {});
 #else
 using ProjectInput = std::ifstream;

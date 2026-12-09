@@ -95,7 +95,7 @@ void ProjectScript::validateSensors(const InteractiveSpec &effective) const {
     for (const auto &event : sensors) {
         auto actor = effective.colliderFor(scene.objects[node(event[1])]);
         auto sensor = effective.colliderFor(scene.objects[node(event[2])]);
-        if (!actor || actor->body != "dynamic" || !sensor || !sensor->sensor)
+        if (!actor || actor->body != "dynamic" || !sensor || !sensor->isSensor())
             throw std::runtime_error("The entered handler requires dynamic " + event[1] + " and sensor " +
                                      event[2]);
     }
@@ -134,8 +134,10 @@ void ProjectScript::subscribe(const ScriptWords &key) {
     }
     if (key.size() != 3 || key.front() != "entered")
         throw std::runtime_error("Expected start, signal name, key-down key, key-up key, pressed mesh, released mesh, entered actor sensor, finished node clip, or timer name");
-    if (!dynamicBody(key[1]) ||
-        !spec.physics.count(key[2]) || !spec.physics.at(key[2]).sensor)
+    auto effective = spec;
+    effective.applySceneEdits(scene);
+    const auto* sensor = effective.colliderFor(scene.objects[node(key[2])]);
+    if (!dynamicBody(key[1]) || !sensor || !sensor->isSensor())
         throw std::runtime_error("Declare a dynamic body and a sensor before the entered handler");
     sensors.push_back(key);
 }
@@ -238,8 +240,8 @@ std::string ProjectScript::execute(const ScriptWords &w) {
     if (w[0] == "body" && (w.size() == 6 || w.size() == 7) && initializing) {
         node(w[1]);
         PhysicsCollider c;
-        c.sensor = w[2] == "sensor";
-        c.body = c.sensor ? "static" : w[2];
+        c.sensorOverride = w[2] == "sensor";
+        c.body = c.isSensor() ? "static" : w[2];
         if (c.body != "static" && c.body != "dynamic")
             throw std::runtime_error("Expected static, dynamic or sensor");
         for (int i = 0; i < 3; ++i) {

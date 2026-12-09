@@ -78,6 +78,7 @@ struct InteractivePhysics::Backend::Qu3eWorld final : Backend, q3ContactListener
         body.layers = spec.layers.value_or(1);
         ids[node] = node;
         body.userData = &ids[node];
+        if (spec.angularVelocity) body.angularVelocity = toQu3e(*spec.angularVelocity);
         if (spec.velocity) body.linearVelocity = toQu3e(*spec.velocity);
         auto* created = world.CreateBody(body);
         q3Transform local;
@@ -90,7 +91,7 @@ struct InteractivePhysics::Backend::Qu3eWorld final : Backend, q3ContactListener
             box.SetFriction(spec.effectiveFriction());
             box.SetRestitution(spec.effectiveRestitution());
             box.SetDensity(spec.effectiveDensity());
-            box.SetSensor(spec.sensor);
+            box.SetSensor(spec.isSensor());
             created->AddBox(box);
         };
         addBox(spec.size, {});
@@ -192,7 +193,7 @@ struct InteractivePhysics::Backend::ReactWorld final : Backend, rp::EventListene
             collider->getMaterial().setMassDensity(spec.effectiveDensity());
             collider->setCollisionCategoryBits(spec.layers.value_or(1));
             collider->setCollideWithMaskBits(spec.layers.value_or(1));
-            collider->setIsTrigger(spec.sensor);
+            collider->setIsTrigger(spec.isSensor());
         };
         if (spec.shape == Shape::sphere) addShape(common.createSphereShape(spec.size[0]), {});
         else if (spec.shape == Shape::capsule) addShape(common.createCapsuleShape(spec.size[0], spec.size[1]), {});
@@ -201,6 +202,7 @@ struct InteractivePhysics::Backend::ReactWorld final : Backend, rp::EventListene
         if (dynamic) {
             body->updateMassPropertiesFromColliders();
             body->setAngularDamping(.1f);
+            if (spec.angularVelocity) body->setAngularVelocity(toReact(*spec.angularVelocity));
             if (spec.velocity) body->setLinearVelocity(toReact(*spec.velocity));
             if (spec.joint) {
                 auto* anchor = world->createRigidBody(rp::Transform::identity());
@@ -352,11 +354,12 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
             actor.body->setCollisionFlags(flags | btCollisionObject::CF_KINEMATIC_OBJECT);
             actor.body->setActivationState(DISABLE_DEACTIVATION);
         }
-        if (spec.sensor) actor.body->setCollisionFlags(actor.body->getCollisionFlags() | btCollisionObject::CF_NO_CONTACT_RESPONSE);
+        if (spec.isSensor()) actor.body->setCollisionFlags(actor.body->getCollisionFlags() | btCollisionObject::CF_NO_CONTACT_RESPONSE);
         const int layers = spec.layers.value_or(1);
         world.addRigidBody(actor.body.get(), layers, layers);
         if (spec.linearFactor) actor.body->setLinearFactor(vector(*spec.linearFactor));
         if (spec.angularFactor) actor.body->setAngularFactor(vector(*spec.angularFactor));
+        if (spec.angularVelocity) actor.body->setAngularVelocity(vector(*spec.angularVelocity));
         if (spec.velocity) actor.body->setLinearVelocity(vector(*spec.velocity));
         if (spec.resetBounds)
             resetRegions.push_back({node, actor.body->getWorldTransform(), vector(*spec.resetBounds)});
@@ -602,9 +605,9 @@ void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dy
     };
     const bool kinematic = collider.startsKinematic();
     const bool switchable = collider.body == "switchable";
-    if (collider.shape == Shape::plane && (dynamic || kinematic || collider.extraBox || collider.sensor))
+    if (collider.shape == Shape::plane && (dynamic || kinematic || collider.extraBox || collider.isSensor()))
         fail("a plane must be a static solid collider without an extra box");
-    if (switchable && collider.sensor)
+    if (switchable && collider.isSensor())
         fail("switchable bodies must be solid");
     if (kinematic && (object.parent >= 0 || object.skin || object.poses.size() > 1))
         fail("kinematic bodies need a root-level rigid mesh with editable transform keys");
@@ -615,7 +618,7 @@ void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dy
         fail("kinematic motion needs continuous, unscaled keys. Use a switchable body to accept pushes");
     if (dynamic && (object.parent >= 0 || object.skin))
         fail("dynamic bodies must be root-level rigid nodes");
-    if (!dynamic && (collider.joint || collider.velocity || collider.ccdRadius))
+    if (!dynamic && (collider.joint || collider.velocity || collider.angularVelocity || collider.ccdRadius))
         fail("joints, velocity and CCD require a dynamic body");
     if (!dynamic && (collider.linearFactor || collider.angularFactor || collider.resetBounds))
         fail("axis factors and reset bounds require a dynamic body");
@@ -658,7 +661,7 @@ void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dy
         dynamicBodies[node] = Binding{orientation, inverseAffine(initial),
                                      collider.push.value_or(Vector{}), collider.spin.value_or(Vector{}),
                                      collider.localPush, collider.shape == Shape::box && !collider.extraBox &&
-                                         !collider.joint && !collider.sensor};
+                                         !collider.joint && !collider.isSensor()};
     }
 }
 
@@ -851,7 +854,7 @@ Matrix InteractivePhysics::dynamicModel(size_t node) const {
 void InteractivePhysics::captureTake(const Scene& scene, const std::vector<Matrix>& offsets) {
     const int last = scene.end - scene.start;
     if (!take || take->last() >= last) return;
-    const double next = takeFrame + scene.fps * InteractiveStepClock::step;
+    const double next = takeFrame + scene.fps * clock.movieSecondsPerStep();
     const int firstSample = take->last() + 1;
     const int lastSample = static_cast<int>(std::min(next + 1e-8, static_cast<double>(last)));
     for (size_t i = 0; i < take->tracks.size(); ++i) {
@@ -905,12 +908,15 @@ bool InteractivePhysics::tick(const Scene& scene, bool playing, std::vector<Matr
     const int steps = clock.steps(singleStep, afterStep || constrain || awake() || kinematicFrame || !loops.empty());
     const auto previousHits = sensorHits();
     bool changed = false;
+    const double firstFrame = kinematicFrame.value_or(0);
+    const double lastFrame = scene.end - scene.start;
+    const double elapsedFrames = playing ? clock.elapsedMovieSeconds() * scene.fps : 0;
     for (int step = 0; step < steps; ++step) {
-        if (kinematicFrame) {
-            const double previous = *kinematicFrame;
-            if (playing) *kinematicFrame = std::min(*kinematicFrame + InteractiveStepClock::step * scene.fps,
-                                                    static_cast<double>(scene.end - scene.start));
-            changed |= *kinematicFrame != previous;
+        if (kinematicFrame && playing) {
+            // Sample keyed colliders at the movie time of each physics tick.
+            const double remaining = singleStep ? 0 : clock.movieSecondsSinceStep() +
+                (steps - step - 1) * clock.movieSecondsPerStep();
+            *kinematicFrame = std::clamp(firstFrame + elapsedFrames - remaining * scene.fps, firstFrame, lastFrame);
         }
         for (const auto& binding : kinematicBodies) {
             if (dynamicBodies[binding.node]) continue;
@@ -989,6 +995,10 @@ bool InteractivePhysics::tick(const Scene& scene, bool playing, std::vector<Matr
         }
         if (constrain) changed |= constrain();
         captureTake(scene, offsets);
+    }
+    if (kinematicFrame && playing) {
+        *kinematicFrame = std::min(firstFrame + elapsedFrames, lastFrame);
+        changed |= int(*kinematicFrame) != int(firstFrame);
     }
     changed |= previousHits != sensorHits();
     return changed;

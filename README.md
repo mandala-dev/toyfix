@@ -11,7 +11,7 @@ See the [development roadmap](docs/roadmap.html) for the planned native scene cr
 
 ## Releases and license
 
-[Download ToyFix 0.7 for Linux or Windows](https://github.com/mandala-dev/toyfix/releases/tag/v0.7).
+[Download ToyFix 0.8 for Linux or Windows](https://github.com/mandala-dev/toyfix/releases/tag/v0.8).
 ToyFix's original software is
 [MIT licensed](LICENSE). Third-party software, fonts, artwork, meshes and other
 assets retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
@@ -195,6 +195,8 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
 - Press **F** to center the view and set the orbit and zoom pivot at the selected node's world-space origin. With
   several nodes selected, the pivot is the centroid of their origins. With
   nothing selected, **F** frames the whole scene.
+- **Project** opens project notes, the workspace browser and the user guide. Scripted projects also offer a console with text input, command history and a Run button.
+- Open **Window → View** (or press **F9**, then **V**) for aligned views, reset, transform increments, the HUD font, and the project postprocessing shader. **I** opens the same transform-step editor.
 - Press **V**, then **FR**, **BA**, **TO**, **BO**, **LE**, or **RI** to look
   at the focus from the front, back, top, bottom, left, or right along ToyFix world axes. Front is Y-up and looks down -Z. The lower-left
   gizmo shows +X in red, +Y in green, and +Z in blue. Each command frames
@@ -215,10 +217,13 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   **V**, then **R**, then **E** restores the imported camera view. These controls affect only
   the preview.
 - **Window → Show physics controls** (**F9**, then **B**) toggles physics editing controls and their shortcuts on this device. This includes the Recording menu, **F6** and **Shift+F5**. The gamepad and **F5** still start Interactive playback.
+- Select one mesh and open **Object > Material** (or press **O**, then **U**) to inspect its shader and material. **Make unique** gives that mesh its own copy before you edit a shared material.
 - The main timeline drives camera cuts, node poses, material properties, and
   shader time. The arrangement shows one strip per placement. Select a strip with Up/Down or a click. Drag it or use Shift+Left/Right to move it. Enter or a double-click opens it in local time. Esc returns to the arrangement.
   **Ctrl+T** or the bottom-left power button hides and restores the bar, timeline stack and callouts. The power button stays accessible.
+  Select a strip or open a clip, then tap **Timeline** above the tracks or press **Shift+K**. The menu names each available action. Enter a movie frame to move a placement or a local frame to move a clip key. Removing a placement keeps the clip in the library.
   A selected mesh's named material appears in the stack once, even when shared.
+  Tap the camera icon between the arrows on the movie timeline to see which camera renders the current frame. Cut to the view you are inspecting, or choose **Clear cut here** at an existing cut.
   Look through a camera and press **C** to cut to it at the playhead, **Shift+C** to
   remove the cut, or **F12** to preview the movie camera and its timeline cuts. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Movie export follows timeline cuts. In the free viewport, **C** captures the framing as a scene camera and cuts to it. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
   From any view, **O**, then **C** opens clips for the selection. Choose **New clip...**, type a
@@ -337,7 +342,7 @@ Select a mesh with a material and press **O**, **T** to choose a diffuse, normal
 specular or cutout opacity map, or an image input of a custom shader. Register
 external PNG, JPEG or PPM images here. Saving writes relative references to
 `scene.toyfix.images`. Key image choices in a material clip with **K**.
-In vertex edit mode, **U** edits the UV coordinates of a selected face corner.
+In vertex edit mode, **[** and **]** browse individual vertices. **Enter** toggles the white-outlined vertex in the selection. **A** selects all and **Shift+A** clears the selection. **Object → Mesh → Edit UV corners…** or **U** edits the UV coordinates of a selected face corner.
 
 ### Fragment shaders
 
@@ -369,7 +374,7 @@ The [Escape example](examples/sh16b-escape.toyfix) assigns an animated two-pass 
 
 ### MP4 export
 
-Save the scene, then press **Shift+F12** and choose an MP4 destination.
+Use **Project → Preview render** (**F12**) to check the movie camera. Use **Play** or **Pause** and close the preview with **×**. Save the scene, then choose **Project → Export video…** (**Shift+F12**) and an MP4 destination. Android uses its document picker and built-in H.264 encoder.
 **F9**, then **P**, toggles the configured postprocessing shader in the live viewport.
 Export uses the project shader setting independently of the live toggle.
 
